@@ -49,9 +49,15 @@ class Higher(BaseScheduleAlgorithm):
 
     def process(self, *, obs_start, obs_end, query, config=None, slot_len=None):
         config = config or {}
-        # rows are (ObsBlock, BlockPar, Target): with no slot_len configured
-        # the blocks' own stored lengths decide it
-        slot_len = self._slot_len(config, slot_len, blocks=[row[0] for row in query])
+        # rows are (ObsBlock, BlockPar, Target)
+        rows = query[:]
+        if not rows:
+            # nothing left to place, e.g. Recurrent filtered out every block
+            # as observed too recently: an empty plan, not an IndexError
+            log.info("%s: no blocks to schedule.", self.name)
+            return np.zeros(0, dtype=SLOT_DTYPE)
+        # with no slot_len configured the blocks' own stored lengths decide it
+        slot_len = self._slot_len(config, slot_len, blocks=[row[0] for row in rows])
         if "pool_size" in config:
             # accepted for input compatibility, but ignored: chimera 0.2's
             # bus client matches responses by source URL only, so concurrent
@@ -79,8 +85,6 @@ class Higher(BaseScheduleAlgorithm):
         log.debug("Creating %i observing slots", len(obs_slots))
 
         # For each slot select the highest in the sky...
-        rows = query[:]
-
         radec_array = np.array(
             [Position.from_ra_dec(rows[0][2].target_ra, rows[0][2].target_dec)]
         )
