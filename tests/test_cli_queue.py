@@ -134,6 +134,23 @@ def test_make_queue_end_to_end(populated, fake_connect):
     assert session.query(model.Program).count() == 2
 
 
+def test_make_queue_lst_options_are_the_cut(populated, fake_connect):
+    """--lst-start/--lst-end are the selection cut as given: not widened by
+    the 2 h the computed night range gets, and the hour angles stay those of
+    the night start (LST 10 h here), not of the cut."""
+    db = populated
+    jd_start = jd_from_datetime(UT)
+    window = ["--jd-start", str(jd_start), "--jd-end", str(jd_start + 2.0 / 24.0)]
+    cut = ["--lst-start", "9.5", "--lst-end", "10.5"]
+
+    assert _run(db, "make-queue", "--pid", "P01", *window, *cut) == 0
+
+    session = _session(db)
+    assert [p.name for p in session.query(model.Program)] == ["T10"]  # T11 is RA 11 h
+    t10 = session.query(model.Target).filter(model.Target.name == "T10").one()
+    assert t10.target_ah == pytest.approx(0.0, abs=1e-6)
+
+
 def test_make_queue_unknown_project(db, fake_connect):
     assert _run(db, "make-queue", "--pid", "NOPE") == 1
 
