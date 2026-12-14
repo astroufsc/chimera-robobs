@@ -10,6 +10,7 @@ import time
 import pytest
 from chimera.controllers.scheduler import model as chimera_model
 from chimera.controllers.scheduler.states import State as SchedState
+from chimera.controllers.scheduler.status import SchedulerStatus
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -189,6 +190,49 @@ def test_state_changed_event_runs_reschedule_on_machine_thread(rob):
         assert elapsed < 0.5
         assert _wait_for(lambda: bool(rob._handed))
         assert _wait_for(lambda: "start" in rob._fake_scheduler.calls)
+    finally:
+        rob.machine.state(MachineState.SHUTDOWN)
+        rob.machine.join(timeout=5.0)
+
+
+def test_a_wake_between_the_state_read_and_the_wait_is_not_lost(rob):
+    """The loop reads OFF, a wake() sets START and notifies, then the loop
+    waits: it must not sleep through the lost notify."""
+    rob.machine.state(MachineState.START)  # the wake, after the loop read OFF
+    started = time.monotonic()
+    rob.machine._sleep(unless_left=MachineState.OFF)
+    assert time.monotonic() - started < 1.0
+
+
+def test_a_wake_hands_over_one_program_and_waits_for_the_scheduler(
+    rob, chimera_session
+):
+    """One program at a time, as legacy did."""
+    _populate_program(rob)
+    _populate_program(rob)
+    rob.rob_state = RobState.ON
+    rob.machine.start()
+    try:
+        rob.wake()
+        assert _wait_for(lambda: len(rob._handed) == 1)
+        time.sleep(0.3)
+        assert len(rob._handed) == 1, "handed over again without an idle event"
+        # an idle event while the first program is still queued: nothing more
+        rob._watch_state_changed(SchedState.OFF, SchedState.IDLE)
+        time.sleep(0.3)
+        assert len(rob._handed) == 1, "a second program queued behind the first"
+        assert chimera_session().query(chimera_model.Program).count() == 1
+
+        # the scheduler ran it and went idle: the next one goes over
+        (first,) = rob._handed
+        rob._watch_program_begin(first)
+        csession = chimera_session()
+        csession.get(chimera_model.Program, first).finished = True
+        csession.commit()
+        rob._watch_program_complete(first, SchedulerStatus.OK)
+        rob._watch_state_changed(SchedState.OFF, SchedState.IDLE)
+        assert _wait_for(lambda: len(rob._handed) == 1 and first not in rob._handed)
+        assert chimera_session().query(chimera_model.Program).count() == 2
     finally:
         rob.machine.state(MachineState.SHUTDOWN)
         rob.machine.join(timeout=5.0)
@@ -558,6 +602,8 @@ def test_program_complete_attributes_by_chimera_id(rob, chimera_session):
     session.commit()
 
     rob.rob_state = RobState.ON
+    # two programs on the queue at once, e.g. one kept across a stop and start
+    rob._pending_handover = lambda csession: None
     assert rob._handle_scheduler_idle() == 0.0
     assert rob._handle_scheduler_idle() == 0.0
     assert len(rob._handed) == 2
@@ -888,3 +934,45 @@ def test_an_unscheduled_program_is_never_stale(rob, chimera_session):
 
     rob._handle_scheduler_idle()
     assert rob._handed, "an unpinned program was mistaken for a stale one"
+
+
+class _ConfigSite(dict):
+    """A site proxy as far as its config goes: ``site["time_speedup"]``."""
+
+
+def test_site_adapter_reads_the_speedup():
+    from chimera_robobs.scheduling.siteadapter import SiteAdapter
+
+    assert SiteAdapter(_ConfigSite(time_speedup=10.0)).speedup() == 10.0
+    # a real night, a site without the key, a nonsense value: 1
+    assert SiteAdapter(_ConfigSite(time_speedup=1.0)).speedup() == 1.0
+    assert SiteAdapter(_ConfigSite()).speedup() == 1.0
+    assert SiteAdapter(_ConfigSite(time_speedup=0)).speedup() == 1.0
+
+
+def test_waits_on_a_fast_site_clock_are_shortened(rob, monkeypatch):
+    """At 10x, the 300 s empty-queue back-off sleeps 30 wall seconds."""
+    assert rob._wall_seconds(EMPTY_QUEUE_RETRY) == EMPTY_QUEUE_RETRY  # no speedup()
+    rob._site.speedup = lambda: 10.0
+    assert rob._wall_seconds(EMPTY_QUEUE_RETRY) == EMPTY_QUEUE_RETRY / 10
+
+    slept = []
+    original = rob.machine._sleep
+
+    def record(timeout=None, **kwargs):
+        if timeout is not None:
+            slept.append(timeout)
+        original(timeout=0.01 if timeout is not None else None, **kwargs)
+
+    monkeypatch.setattr(rob.machine, "_sleep", record)
+    rob.rob_state = RobState.ON
+    rob.machine.start()
+    try:
+        rob._watch_state_changed(SchedState.OFF, SchedState.IDLE)
+        assert _wait_for(lambda: rob._no_program_on_queue)
+        rob._watch_state_changed(SchedState.OFF, SchedState.IDLE)
+        assert _wait_for(lambda: bool(slept))
+        assert slept[0] == EMPTY_QUEUE_RETRY / 10
+    finally:
+        rob.machine.state(MachineState.SHUTDOWN)
+        rob.machine.join(timeout=5.0)

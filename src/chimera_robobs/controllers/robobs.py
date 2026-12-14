@@ -105,6 +105,8 @@ class Machine(threading.Thread):
         log = self.controller.log
         log.info("Starting robobs machine")
         sched = self.controller.get_scheduler()
+        # set when this machine asked for START itself, after a planning pass
+        after_pass = False
 
         while self.state() != MachineState.SHUTDOWN:
             if self.state() == MachineState.START:
@@ -113,13 +115,16 @@ class Machine(threading.Thread):
                     # replay stale queued programs
                     log.debug("[start] robobs is off, not waking the scheduler")
                     self.state(MachineState.OFF)
+                    after_pass = False
                     continue
                 log.debug("[start] waking scheduler...")
                 sched.start()
                 self.state(MachineState.BUSY)
-                # an empty freshly-started scheduler never emits the idle
-                # event this machine waits for: force one planning pass
-                self.request_reschedule()
+                if not after_pass:
+                    # a wake: force one pass, as a cold scheduler may never
+                    # go idle; after a hand-over its idle event drives the next
+                    self.request_reschedule()
+                after_pass = False
 
             elif self._take_reschedule_request():
                 # OFF or BUSY with pending work (the legacy event handler
@@ -130,15 +135,17 @@ class Machine(threading.Thread):
                     continue
                 if delay > 0:
                     log.debug("retrying in %.0f s...", delay)
-                    self._sleep(timeout=delay)
+                    self._sleep(timeout=self.controller._wall_seconds(delay))
                     if self.state() in (MachineState.OFF, MachineState.BUSY):
                         self.request_reschedule()
                     continue
+                after_pass = True
                 self.state(MachineState.START)
 
             else:
-                log.debug("[%s] waiting for something to happen..", self.state().value)
-                self._sleep()
+                state = self.state()
+                log.debug("[%s] waiting for something to happen..", state.value)
+                self._sleep(unless_left=state)
 
         log.debug("[shutdown] thread ending...")
 
@@ -148,10 +155,15 @@ class Machine(threading.Thread):
             self.__reschedule_pending = False
             return pending
 
-    def _sleep(self, timeout: float | None = None):
+    def _sleep(
+        self, timeout: float | None = None, unless_left: MachineState | None = None
+    ):
         with self.__wake_up_call:
             if self.__reschedule_pending and timeout is None:
                 return  # work arrived before we went to sleep
+            if unless_left is not None and self.__state != unless_left:
+                # the state changed after the loop read it: its notify is gone
+                return
             self.controller.log.debug("Sleeping")
             self.__wake_up_call.wait(timeout)
 
@@ -471,6 +483,17 @@ class RobObs(ChimeraObject):
         algorithm = self._algorithms.get(sched_algorithm)
         if algorithm is not None:
             algorithm.uncommitted(rprogram)
+
+    def _pending_handover(self, csession):
+        """Id of a handed-over program still unfinished on the scheduler, or None.
+
+        Checking the row means a lost completion event cannot wedge robobs.
+        """
+        for program_id in list(self._handed):
+            row = csession.get(chimera_model.Program, program_id)
+            if row is not None and not row.finished:
+                return program_id
+        return None
 
     def _forget_handover(self, program_id):
         """Drop the in-memory record of a handed-over chimera program."""
@@ -821,12 +844,23 @@ class RobObs(ChimeraObject):
     # scheduler-idle reaction (runs on the machine thread)
     # ------------------------------------------------------------------
 
+    def _wall_seconds(self, site_seconds: float) -> float:
+        """Site-clock seconds as wall-clock seconds; they differ only on a
+        fast-forwarded (simulated) night."""
+        speedup = getattr(self._site, "speedup", None)
+        try:
+            factor = float(speedup()) if callable(speedup) else 1.0
+        except Exception:
+            factor = 1.0
+        return site_seconds / factor if factor > 0 else site_seconds
+
     def _handle_scheduler_idle(self) -> float | None:
         """Pick the next program and queue it on the chimera scheduler.
 
         Returns the number of seconds the machine should wait before
         retrying (0 to start the scheduler right away), or ``None`` when
-        robobs is off and nothing should happen.
+        nothing should happen: robobs is off, or a program it handed over
+        is still with the scheduler.
         """
         if self.rob_state != RobState.ON:
             self.log.debug("Current state is off. Won't respond.")
@@ -834,6 +868,19 @@ class RobObs(ChimeraObject):
 
         session = self._session()
         csession = chimera_model.Session()
+
+        # one program at a time, as legacy: the next is chosen when the
+        # scheduler goes idle, for the sky and time it will run at
+        pending = self._pending_handover(csession)
+        if pending is not None:
+            self.log.debug(
+                "Program #%s is still with the scheduler; the next one goes "
+                "over when it is idle.",
+                pending,
+            )
+            csession.commit()
+            session.commit()
+            return None
 
         program_info = self.engine.reschedule()
 
