@@ -772,6 +772,74 @@ def test_timed_numeric_times_count_from_dusk_not_from_the_window_start(
     )
 
 
+class _TwilightSite(_FixedDuskSite):
+    """Also a known twilight dusk, 30 min before the night's."""
+
+    def sunset_twilight_begin(self, date=None):
+        return self._dusk - dt.timedelta(minutes=30)
+
+
+def _twilight_plan(session_factory, boundary, obs_start_offset_h, times):
+    """Plan one timed project on a night whose dusk is UT; returns the
+    stored occurrences as hours from dusk."""
+    factory = session_factory
+    session = factory()
+    _add_block(session, ra_hours=10.0, blockid=1, sched_algorithm=2)
+    site = _TwilightSite(
+        UT,
+        latitude=0.0,
+        lst_rads=NIGHT_START_LST_HOURS * math.pi / 12.0,
+        ut_now=UT - dt.timedelta(hours=1),
+    )
+    dusk = jd_from_datetime(UT)
+    build_algorithms(factory, site)[2].process(
+        obs_start=dusk + obs_start_offset_h / 24.0,
+        obs_end=dusk + NIGHT_HOURS / 24.0,
+        query=_query(session),
+        config={
+            "times": times,
+            "pid": "P01",
+            "slot_len": 600.0,
+            "night_boundary": boundary,
+        },
+    )
+    session = factory()
+    return sorted(
+        round((t.execute_at + MJD_JD_OFFSET - dusk) * 24.0, 6)
+        for t in session.query(model.TimedDB)
+    )
+
+
+def test_timed_twilight_project_runs_a_negative_entry_before_the_night(
+    session_factory,
+):
+    """A twilight project's window opens at the twilight's dusk, but its
+    numbers still count from the night's dusk: -0.25 is 15 min before the
+    night (M2 calibrated right before it, in no dark time), 1 is an hour
+    into it."""
+    assert _twilight_plan(session_factory, "twilight", -0.5, [-0.25, 1]) == [
+        -0.25,
+        1.0,
+    ]
+
+
+def test_timed_twilight_project_replanned_in_the_twilight_keeps_the_cadence(
+    session_factory,
+):
+    """--tonight during the twilight starts the window at now, which still
+    must not move the numbers off the night's dusk."""
+    assert _twilight_plan(session_factory, "twilight", -0.1, [-0.25, -0.05, 1]) == [
+        -0.05,
+        1.0,
+    ]
+
+
+def test_timed_night_project_drops_a_negative_entry(session_factory):
+    """A night project's window opens at the night's dusk: before it is
+    daytime for that project, so the entry is dropped as before."""
+    assert _twilight_plan(session_factory, "night", 0.0, [-0.25, 1]) == [1.0]
+
+
 def test_timed_process_drops_occurrences_outside_the_night(session_factory, site):
     """Nothing should generate work that provably cannot run: an occurrence
     past the end of the night sat in `timeddb` unrunnable - and, with no

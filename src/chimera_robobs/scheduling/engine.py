@@ -23,6 +23,7 @@ from chimera_robobs.scheduling.algorithms import build_algorithms
 from chimera_robobs.scheduling.dates import (
     SECONDS_PER_DAY,
     datetime_from_mjd,
+    mjd_from_datetime,
 )
 from chimera_robobs.scheduling.model import (
     BlockPar,
@@ -74,6 +75,7 @@ class RobObsEngine:
         # pid -> bracket, per reschedule() pass; also used when
         # check_conditions is called on its own
         self._boundary_cache: dict[str, str] = {}
+        self._sunset_at: dt.datetime | None = None
         self.overheads = {
             "readout": 0.0,
             "autofocus": 0.0,
@@ -170,6 +172,9 @@ class RobObsEngine:
     #: other condition still applies.
     NIGHT_BOUNDARIES = ("night", "twilight")
 
+    #: the night guard judges an instant this much later (check_conditions)
+    NIGHT_GUARD = dt.timedelta(minutes=1)
+
     def _night_boundary(self, pid: str) -> str:
         """Which bracket ``pid`` observes to, memoised for one pass."""
         if pid in self._boundary_cache:
@@ -203,6 +208,32 @@ class RobObsEngine:
             dawn = self.site.sunrise_twilight_begin(guard_time)
         return dusk.replace(tzinfo=None), dawn.replace(tzinfo=None)
 
+    def _wait_for_night(self, program, nowmjd: float) -> None:
+        """Move a program already due in the evening to its night's dusk.
+
+        Judged now, in the twilight, it is daytime and is skipped for a
+        lower priority one slotted at dusk. A hard-timed program keeps its
+        instant, and a twilight calibration (sky flats) its twilight.
+        """
+        if (program[0].slew_at or 0.0) > nowmjd:
+            return
+        algorithm = self.algorithms[program[1].sched_algorithm]
+        if algorithm.twilight_calibration or algorithm.is_hard_timed(program):
+            return
+        now = datetime_from_mjd(nowmjd)
+        dusk, dawn = self._night_bounds(program[0].pid, now + self.NIGHT_GUARD)
+        if self._sunset_at is None:
+            self._sunset_at = self.site.sunset(now).replace(tzinfo=None)
+        # after sunset the next sunset comes after the night's dusk
+        if dusk < dawn and dusk < self._sunset_at:
+            # the earliest instant the guard takes for night, as a program
+            # pulled forward to dusk gets, less the MJD round trip
+            start = dusk - self.NIGHT_GUARD + dt.timedelta(seconds=1)
+            self.log.info(
+                "%s is due before its night: waiting for %s.", program[0], start
+            )
+            program[0].slew_at = mjd_from_datetime(start)
+
     def reschedule(self, now: float | None = None):
         """Choose the next program to execute (or ``None``).
 
@@ -210,6 +241,7 @@ class RobObsEngine:
         """
         nowmjd = self.site.mjd() if now is None else now
         self._boundary_cache = {}  # stale after a reload, so per pass
+        self._sunset_at = None
 
         # Get a list of priorities
         plist = self.get_priority_list()
@@ -219,6 +251,8 @@ class RobObsEngine:
 
         # Get the project with the highest priority as reference
         program, plen = self.get_program(nowmjd, plist[0])
+        if program is not None:
+            self._wait_for_night(program, nowmjd)
 
         waittime = 0.0
 
@@ -295,6 +329,7 @@ class RobObsEngine:
 
             if aprogram is None:
                 continue
+            self._wait_for_night(aprogram, nowmjd)
 
             checktime = max(nowmjd, aprogram[0].slew_at)
 
@@ -430,7 +465,7 @@ class RobObsEngine:
             # Evaluated one minute ahead: schedules start exactly at the
             # dusk instant and the MJD round trip loses microseconds, which
             # must not flip the decision to "daytime".
-            guard_time = date_time + dt.timedelta(minutes=1)
+            guard_time = date_time + self.NIGHT_GUARD
             next_dusk, next_dawn = self._night_bounds(program[0].pid, guard_time)
             if next_dusk < next_dawn:
                 self.log.warning(

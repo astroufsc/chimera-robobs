@@ -7,6 +7,8 @@ Schedules observations at specific times.  A ``times`` entry is one of
 
 * a number — hours after the evening twilight (recurrent tasks, e.g.
   focus runs); the target is selected with the :class:`Higher` algorithm.
+  With ``night_boundary: twilight`` a negative number runs before the
+  night, in the twilight band (a calibration that must not use dark time).
 * an UT date-time string (``"2026-07-25 03:12:00"``) — absolute time;
   entries that do not fall in tonight's observing window are skipped, so
   they are safe to keep permanently in the project's ``scheduling:``
@@ -110,18 +112,22 @@ class Timed(Higher):
     default_slot_len = 1800.0
     timed_constraint = True
 
-    def _night_start(self, obs_start, obs_end):
+    def _night_start(self, obs_start, obs_end, boundary="night"):
         """JD of the dusk that opened the night ending at ``obs_end``.
 
-        Falls back to ``obs_start`` when the site cannot be asked or when
-        the window does not start at a dusk at all (an explicit
-        ``--date-start`` earlier than it, a simulated window).
+        Always the night's dusk, also for a ``twilight`` project whose
+        window opens at the twilight's dusk. Falls back to ``obs_start``
+        when the site cannot be asked or when the window does not start at
+        a dusk at all (an explicit ``--date-start`` earlier than it, a
+        simulated window).
         """
         try:
-            dusk = self.site.sunset_twilight_end(
-                datetime_from_jd(obs_end) - dt.timedelta(hours=24)
-            )
-            night_start = jd_from_datetime(dusk)
+            evening = datetime_from_jd(obs_end) - dt.timedelta(hours=24)
+            night_start = jd_from_datetime(self.site.sunset_twilight_end(evening))
+            if boundary == "twilight":
+                opens = jd_from_datetime(self.site.sunset_twilight_begin(evening))
+                if opens - WINDOW_TOLERANCE_DAYS <= obs_start <= night_start:
+                    return night_start
         except Exception:
             log.warning(
                 "Could not resolve the night's dusk; anchoring the times "
@@ -141,11 +147,12 @@ class Timed(Higher):
 
         # Resolve the times entries; times not falling in tonight's window
         # drop out here (parse_time_entry returns None for them).
-        night_start = self._night_start(obs_start, obs_end)
+        boundary = str(config.get("night_boundary", "night")).strip().lower()
+        night_start = self._night_start(obs_start, obs_end, boundary)
         if night_start != obs_start:
             log.info(
                 "Numeric times entries count from dusk @ JD %.5f (the "
-                "observing window starts later, @ JD %.5f).",
+                "observing window starts @ JD %.5f).",
                 night_start,
                 obs_start,
             )
