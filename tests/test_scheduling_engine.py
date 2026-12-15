@@ -671,7 +671,7 @@ def test_a_program_due_in_the_evening_waits_for_its_night(session_factory):
     engine, now, dusk = _evening(session_factory, sunset_h=-1.0)
     chosen = engine.reschedule(now)
     assert chosen is not None and chosen[0].priority == 8
-    assert chosen[0].slew_at == pytest.approx(dusk - 59 / 86400.0)
+    assert chosen[0].slew_at == pytest.approx(dusk - 59 / 86400.0, abs=1e-6)
 
 
 def test_a_program_due_before_sunset_is_not_moved(session_factory):
@@ -699,4 +699,28 @@ def test_a_hard_timed_program_keeps_its_instant(session_factory):
         .one()
     )
     engine._wait_for_night(row, now)
-    assert row[0].slew_at == pytest.approx(now - 0.001)
+    assert row[0].slew_at == pytest.approx(now - 0.001, abs=1e-6)
+
+
+def test_a_twilight_calibration_keeps_its_twilight(session_factory):
+    """A sky flat due after sunset runs in the twilight, not at dusk."""
+    import datetime as dt
+
+    from .fakes import UT
+
+    site = _DuskSite(UT + dt.timedelta(minutes=60), UT - dt.timedelta(minutes=30))
+    now = site.mjd()
+    session = session_factory()
+    _add_program(session, "CAL", 1, slew_at=now - 0.001)
+    session.query(model.BlockPar).one().sched_algorithm = 5  # SkyFlat
+    session.commit()
+    engine = RobObsEngine(session_factory, site, log=LOG)
+    row = (
+        session.query(model.Program, model.BlockPar, model.ObsBlock, model.Target)
+        .join(model.BlockPar, model.Program.blockpar_id == model.BlockPar.id)
+        .join(model.ObsBlock, model.Program.obsblock_id == model.ObsBlock.id)
+        .join(model.Target, model.Program.target_id == model.Target.id)
+        .one()
+    )
+    engine._wait_for_night(row, now)
+    assert row[0].slew_at == pytest.approx(now - 0.001, abs=1e-6)

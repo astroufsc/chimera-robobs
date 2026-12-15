@@ -213,11 +213,12 @@ class RobObsEngine:
 
         Judged now, in the twilight, it is daytime and is skipped for a
         lower priority one slotted at dusk. A hard-timed program keeps its
-        instant.
+        instant, and a twilight calibration (sky flats) its twilight.
         """
         if (program[0].slew_at or 0.0) > nowmjd:
             return
-        if self.algorithms[program[1].sched_algorithm].is_hard_timed(program):
+        algorithm = self.algorithms[program[1].sched_algorithm]
+        if algorithm.twilight_calibration or algorithm.is_hard_timed(program):
             return
         now = datetime_from_mjd(nowmjd)
         dusk, dawn = self._night_bounds(program[0].pid, now + self.NIGHT_GUARD)
