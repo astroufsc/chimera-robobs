@@ -348,7 +348,7 @@ class RobObs(ChimeraObject):
         the caller then behaves as it always did.
         """
         try:
-            current = self.get_scheduler().current_program()
+            return self._ask_running_program_id()
         except Exception as e:
             self.log.warning(
                 "Could not ask the scheduler which program is running (%s); "
@@ -356,6 +356,11 @@ class RobObs(ChimeraObject):
                 e,
             )
             return None
+
+    def _ask_running_program_id(self):
+        """Like ``_running_program_id``, but raises when the scheduler
+        cannot say, so a caller can tell that from "nothing is running"."""
+        current = self.get_scheduler().current_program()
         if not current:
             return None
         # JSON-safe snapshot ({id, name, pi, priority}) on current cores
@@ -486,13 +491,34 @@ class RobObs(ChimeraObject):
             algorithm.uncommitted(rprogram)
 
     def _pending_handover(self, csession):
-        """Id of a handed-over program still unfinished on the scheduler, or None.
+        """Id of a handed-over program the scheduler has yet to finish, or None.
 
-        Checking the row means a lost completion event cannot wedge robobs.
+        A program is pending while its row is unfinished and it has not
+        begun, or it began and the scheduler still executes it. The
+        scheduler marks a row finished only on success, so a failed program
+        keeps an unfinished row: once it no longer runs, a lost completion
+        event for it must not hold every later hand-over. If the scheduler
+        cannot say what it executes, a begun program counts as pending.
         """
+        running_id = unknown = object()
         for program_id in list(self._handed):
             row = csession.get(chimera_model.Program, program_id)
-            if row is not None and not row.finished:
+            if row is None or row.finished:
+                continue
+            if program_id not in self._begun:
+                return program_id
+            if running_id is unknown:
+                try:
+                    running_id = self._ask_running_program_id()
+                except Exception as e:
+                    self.log.debug(
+                        "Could not ask the scheduler which program is running "
+                        "(%s); waiting for program #%s.",
+                        e,
+                        program_id,
+                    )
+                    return program_id
+            if program_id == running_id:
                 return program_id
         return None
 

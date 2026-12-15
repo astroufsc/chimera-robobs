@@ -261,6 +261,41 @@ def test_a_wake_hands_over_one_program_and_waits_for_the_scheduler(
         rob.machine.join(timeout=5.0)
 
 
+def test_a_lost_failure_does_not_hold_the_next_handover(rob, chimera_session):
+    """The scheduler marks a row finished only on success, so a failed
+    program keeps an unfinished row. If its completion event is lost, robobs
+    stops waiting on it once the scheduler no longer runs it."""
+    _populate_program(rob)
+    _populate_program(rob)
+    rob.rob_state = RobState.ON
+    assert rob._handle_scheduler_idle() == 0.0
+    (first,) = rob._handed
+    csession = chimera_session()
+
+    # queued and not started yet: wait
+    assert rob._pending_handover(csession) == first
+    # started and running: wait
+    rob._watch_program_begin(first)
+    rob._fake_scheduler.running_program = {"id": first}
+    assert rob._pending_handover(csession) == first
+
+    # the scheduler cannot say what it runs: wait, as a begun program may run
+    def unreachable():
+        raise RuntimeError("bus down")
+
+    rob._fake_scheduler.current_program = unreachable
+    assert rob._pending_handover(csession) == first
+    del rob._fake_scheduler.current_program
+
+    # it failed (its row stays unfinished), no completion event came, and
+    # the scheduler went idle: the next program goes over
+    rob._fake_scheduler.running_program = None
+    assert not csession.get(chimera_model.Program, first).finished
+    assert rob._pending_handover(csession) is None
+    assert rob._handle_scheduler_idle() == 0.0
+    assert len(rob._handed) == 2
+
+
 def test_state_changed_ignored_when_off(rob):
     _populate_program(rob)
     rob.rob_state = RobState.OFF
