@@ -240,6 +240,27 @@ def test_recurrent_process_filters_by_recurrence(session_factory, site):
     assert scheduled == {1, 3, 4}
 
 
+def test_recurrent_process_with_every_block_too_recent(session_factory, site):
+    """Recurrent filtering out every block leaves an empty plan, not an
+    IndexError in Higher.process (legacy crashed the same way)."""
+    session = session_factory()
+    _add_block(
+        session, ra_hours=10.0, blockid=1, sched_algorithm=3, observed_days_ago=2
+    )
+
+    algorithms = build_algorithms(session_factory, site)
+    obs_start, obs_end = _window()
+    slots = algorithms[3].process(
+        obs_start=obs_start,
+        obs_end=obs_end,
+        query=_query(session),
+        config={"recurrence": 7, "pid": "P01", "slot_len": 3600.0},
+        today=UT,
+    )
+
+    assert len(slots) == 0
+
+
 def test_recurrent_process_requires_recurrence(session_factory, algorithms):
     from chimera_robobs.scheduling.algorithms.base import RecurrentError
 
