@@ -56,6 +56,10 @@ class FakeSite:
             )
         return ensure_datetime(date)
 
+    def speedup(self) -> float:
+        """A real night: site and wall seconds are the same."""
+        return 1.0
+
     def ut(self) -> dt.datetime:
         return self._ut
 

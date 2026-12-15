@@ -16,6 +16,7 @@ from sqlalchemy.orm import sessionmaker
 
 from chimera_robobs.controllers.robobs import (
     EMPTY_QUEUE_RETRY,
+    PENDING_RETRY,
     Machine,
     MachineState,
     RobObs,
@@ -368,6 +369,82 @@ def test_single_program_error_does_not_stop_robobs(rob, chimera_session):
     assert rob.rob_state == RobState.ON  # still driving
     assert rob._consecutive_errors == 1
     assert not rob._handed  # the failed program's link is dropped, not retried
+
+
+def test_a_failed_program_leaves_the_queue(rob, chimera_session):
+    """The scheduler's reschedule() loads every unfinished row, so a failed
+    row left in the queue runs again with the next hand-over, next to it."""
+    _populate_program(rob)
+    _populate_program(rob)
+    rob.rob_state = RobState.ON
+    assert rob._handle_scheduler_idle() == 0.0
+    (first,) = rob._handed
+    failed_id = rob._handed[first][0].id
+    rob._watch_program_begin(first)
+    rob._watch_program_complete(first, "ERROR", "boom")
+
+    assert rob._handle_scheduler_idle() == 0.0
+    assert chimera_session().query(chimera_model.Program).count() == 1
+
+    # the attempt is spent: a queue clean does not offer it again
+    rob.stop()
+    assert rob._session().get(model.Program, failed_id).finished is True
+
+
+def test_a_pending_handover_is_checked_again(rob, chimera_session):
+    """While a hand-over is pending, the pass asks for a retry. A program
+    that fails before its program_begin callback runs leaves no idle event
+    for robobs, and only the retry hands over the next one."""
+    _populate_program(rob)
+    _populate_program(rob)
+    rob.rob_state = RobState.ON
+    assert rob._handle_scheduler_idle() == 0.0
+    (first,) = rob._handed
+    failed_id = rob._handed[first][0].id
+
+    # the pass for the scheduler's idle event runs before the callbacks
+    assert rob._handle_scheduler_idle() == PENDING_RETRY
+    rob._watch_program_complete(first, "ERROR", "boom")
+    # the retry
+    assert rob._handle_scheduler_idle() == 0.0
+    # sqlite may give the freed id to the new row: compare robobs programs
+    handed = [info[0].id for info in rob._handed.values()]
+    assert len(handed) == 1 and handed[0] != failed_id
+
+
+@pytest.mark.parametrize("event", ["wake", "shutdown", "idle"])
+def test_a_timed_sleep_ends_on_an_event_during_the_pass(rob, monkeypatch, event):
+    """A wake(), a shutdown or a scheduler idle event that lands while the
+    pass runs ends the retry sleep at once: it does not wait the full
+    EMPTY_QUEUE_RETRY."""
+    passes = []
+
+    def handle():
+        passes.append(event)
+        if len(passes) == 1:
+            if event == "wake":
+                rob.wake()
+            elif event == "shutdown":
+                rob.machine.state(MachineState.SHUTDOWN)
+            else:
+                rob.machine.request_reschedule()
+        return EMPTY_QUEUE_RETRY
+
+    monkeypatch.setattr(rob, "_handle_scheduler_idle", handle)
+    rob.rob_state = RobState.ON
+    rob.machine.start()
+    try:
+        rob._watch_state_changed(SchedState.OFF, SchedState.IDLE)
+        if event == "wake":
+            assert _wait_for(lambda: "start" in rob._fake_scheduler.calls, 2.0)
+        elif event == "shutdown":
+            rob.machine.join(timeout=2.0)
+            assert not rob.machine.is_alive()
+        else:
+            assert _wait_for(lambda: len(passes) >= 2, 2.0)
+    finally:
+        rob.machine.state(MachineState.SHUTDOWN)
+        rob.machine.join(timeout=5.0)
 
 
 def test_consecutive_errors_eventually_stop_robobs(rob, chimera_session):
@@ -759,6 +836,8 @@ def test_an_aborted_program_is_recovered_instead_of_being_lost(rob, chimera_sess
 
     assert rob._consecutive_errors == 0
     assert not rob._handed
+    # its row leaves the queue, so a scheduler start() does not run it again
+    assert chimera_session().query(chimera_model.Program).count() == 0
     # the handover is still open, so the next queue clean re-offers it
     rob.stop()
     session = rob._session()
@@ -1002,15 +1081,12 @@ def test_site_adapter_reads_the_speedup():
     from chimera_robobs.scheduling.siteadapter import SiteAdapter
 
     assert SiteAdapter(_ConfigSite(time_speedup=10.0)).speedup() == 10.0
-    # a real night, a site without the key, a nonsense value: 1
     assert SiteAdapter(_ConfigSite(time_speedup=1.0)).speedup() == 1.0
-    assert SiteAdapter(_ConfigSite()).speedup() == 1.0
-    assert SiteAdapter(_ConfigSite(time_speedup=0)).speedup() == 1.0
 
 
 def test_waits_on_a_fast_site_clock_are_shortened(rob, monkeypatch):
     """At 10x, the 300 s empty-queue back-off sleeps 30 wall seconds."""
-    assert rob._wall_seconds(EMPTY_QUEUE_RETRY) == EMPTY_QUEUE_RETRY  # no speedup()
+    assert rob._wall_seconds(EMPTY_QUEUE_RETRY) == EMPTY_QUEUE_RETRY  # a real night
     rob._site.speedup = lambda: 10.0
     assert rob._wall_seconds(EMPTY_QUEUE_RETRY) == EMPTY_QUEUE_RETRY / 10
 

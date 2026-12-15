@@ -39,6 +39,9 @@ from chimera_robobs.scheduling.siteadapter import SiteAdapter
 
 #: how long to wait before retrying when the robobs queue is empty (seconds)
 EMPTY_QUEUE_RETRY = 300.0
+#: site seconds between passes while a handed-over program is with the
+#: scheduler: a late or lost event then costs one retry, not the night
+PENDING_RETRY = 60.0
 
 #: seconds of slack allowed when deciding an unpinned program is "due":
 #: shorter than a slew, so waiting it out costs nothing
@@ -137,7 +140,10 @@ class Machine(threading.Thread):
                     continue
                 if delay > 0:
                     log.debug("retrying in %.0f s...", delay)
-                    self._sleep(timeout=self.controller._wall_seconds(delay))
+                    self._sleep(
+                        timeout=self.controller._wall_seconds(delay),
+                        unless_left=state,
+                    )
                     if self.state() in (MachineState.OFF, MachineState.BUSY):
                         self.request_reschedule()
                     continue
@@ -160,7 +166,7 @@ class Machine(threading.Thread):
         self, timeout: float | None = None, unless_left: MachineState | None = None
     ):
         with self.__wake_up_call:
-            if self.__reschedule_pending and timeout is None:
+            if self.__reschedule_pending:
                 return  # work arrived before we went to sleep
             if unless_left is not None and self.__state != unless_left:
                 # the state changed after the loop read it: its notify is gone
@@ -344,8 +350,7 @@ class RobObs(ChimeraObject):
         """Id of the chimera program the scheduler is executing right now.
 
         ``None`` when nothing is running, or when the scheduler cannot say
-        (an older core without ``current_program()``, an unreachable bus) -
-        the caller then behaves as it always did.
+        (an unreachable bus) - the caller then behaves as it always did.
         """
         try:
             return self._ask_running_program_id()
@@ -521,6 +526,26 @@ class RobObs(ChimeraObject):
             if program_id == running_id:
                 return program_id
         return None
+
+    def _remove_from_queue(self, csession, rsession, program, info):
+        """Delete a handed-over program's row from the scheduler queue, and
+        the robobs program's link to it.
+
+        The scheduler's reschedule() loads every unfinished row, so a failed
+        or aborted row left there runs again, untracked, with the next
+        hand-over. The link goes too, because sqlite gives the freed id to
+        the next program handed over, and the queue clean would match the
+        old link to that program. An aborted program still comes back on
+        offer at the next queue clean, through its ``handed_at``.
+        """
+        if program is not None:
+            csession.delete(program)
+            # now: a stop() for consecutive errors cleans the queue next
+            csession.commit()
+        rprogram = rsession.merge(info[0])
+        rprogram.chimera_id = None
+        info[0].chimera_id = None
+        rsession.commit()
 
     def _forget_handover(self, program_id):
         """Drop the in-memory record of a handed-over chimera program."""
@@ -749,6 +774,8 @@ class RobObs(ChimeraObject):
                     message,
                 )
                 self._forget_handover(program_id)
+                if info is not None:
+                    self._remove_from_queue(csession, rsession, program, info)
             elif status != SchedulerStatus.OK:
                 # A single program failure must cost ONE program, not the
                 # night. The old self.stop() here turned every failed focus
@@ -766,6 +793,7 @@ class RobObs(ChimeraObject):
                     failed.handed_at = None
                     info[0].handed_at = None
                     rsession.commit()
+                    self._remove_from_queue(csession, rsession, program, info)
                 self._forget_handover(program_id)
                 self._consecutive_errors += 1
                 limit = int(self["max_consecutive_errors"])
@@ -874,20 +902,17 @@ class RobObs(ChimeraObject):
     def _wall_seconds(self, site_seconds: float) -> float:
         """Site-clock seconds as wall-clock seconds; they differ only on a
         fast-forwarded (simulated) night."""
-        speedup = getattr(self._site, "speedup", None)
-        try:
-            factor = float(speedup()) if callable(speedup) else 1.0
-        except Exception:
-            factor = 1.0
-        return site_seconds / factor if factor > 0 else site_seconds
+        return site_seconds / self._site.speedup()
 
     def _handle_scheduler_idle(self) -> float | None:
         """Pick the next program and queue it on the chimera scheduler.
 
         Returns the number of seconds the machine should wait before
         retrying (0 to start the scheduler right away), or ``None`` when
-        nothing should happen: robobs is off, or a program it handed over
-        is still with the scheduler.
+        robobs is off. While a program it handed over is still with the
+        scheduler, it asks for a retry in ``PENDING_RETRY`` seconds: the
+        idle event can come before the begin or completion callback, and
+        then no other event asks for a pass.
         """
         if self.rob_state != RobState.ON:
             self.log.debug("Current state is off. Won't respond.")
@@ -901,13 +926,13 @@ class RobObs(ChimeraObject):
         pending = self._pending_handover(csession)
         if pending is not None:
             self.log.debug(
-                "Program #%s is still with the scheduler; the next one goes "
-                "over when it is idle.",
+                "Program #%s is still with the scheduler; checking again in %.0f s.",
                 pending,
+                PENDING_RETRY,
             )
             csession.commit()
             session.commit()
-            return None
+            return PENDING_RETRY
 
         program_info = self.engine.reschedule()
 
