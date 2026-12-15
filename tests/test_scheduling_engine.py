@@ -616,3 +616,87 @@ def test_night_boundary_never_waives_the_other_checks(session_factory):
         .one()
     )
     assert not engine.check_conditions(rows, 61000.0)
+
+
+class _DuskSite(FakeSite):
+    """Absolute times around ``now`` (UT): the night's dusk, its dawn 10 h
+    later, and the sunset before it."""
+
+    def __init__(self, dusk, sunset, **kwargs):
+        super().__init__(latitude=0.0, lst_rads=10.0 * math.pi / 12.0, **kwargs)
+        self._dusk = dusk
+        self._sunset = sunset
+
+    @staticmethod
+    def _next(event, date):
+        import datetime as dt
+
+        return event if date < event else event + dt.timedelta(hours=24)
+
+    def sunset_twilight_end(self, date=None):
+        return self._next(self._dusk, self._parse(date))
+
+    def sunrise_twilight_begin(self, date=None):
+        import datetime as dt
+
+        return self._next(self._dusk + dt.timedelta(hours=10), self._parse(date))
+
+    def sunset(self, date=None):
+        return self._next(self._sunset, self._parse(date))
+
+
+def _evening(session_factory, sunset_h, dusk_h=1 / 3):
+    """An overdue priority-8 program and a priority-10 one slotted at dusk,
+    ``dusk_h`` hours from now; the sunset ``sunset_h`` hours from now."""
+    import datetime as dt
+
+    from chimera_robobs.scheduling.dates import mjd_from_datetime
+
+    from .fakes import UT
+
+    site = _DuskSite(UT + dt.timedelta(hours=dusk_h), UT + dt.timedelta(hours=sunset_h))
+    now = site.mjd()
+    dusk = mjd_from_datetime(UT + dt.timedelta(hours=dusk_h))
+    session = session_factory()
+    _add_program(session, "SPLUS", 8, slew_at=now - 0.01)
+    _add_program(session, "PRIO2", 10, slew_at=dusk)
+    engine = RobObsEngine(session_factory, site, log=LOG)
+    return engine, now, dusk
+
+
+def test_a_program_due_in_the_evening_waits_for_its_night(session_factory):
+    """After sunset, before dusk: the overdue priority-8 program is judged at
+    dusk and waits for it, instead of being skipped as daytime for the
+    priority-10 one (SPLUS-s30s33 and SPLUS-s36s08, replay of 2026-12-14)."""
+    engine, now, dusk = _evening(session_factory, sunset_h=-1.0)
+    chosen = engine.reschedule(now)
+    assert chosen is not None and chosen[0].priority == 8
+    assert chosen[0].slew_at == pytest.approx(dusk - 59 / 86400.0)
+
+
+def test_a_program_due_before_sunset_is_not_moved(session_factory):
+    """Before sunset (in the morning too) nothing waits for the night."""
+    engine, now, _ = _evening(session_factory, sunset_h=2.0, dusk_h=3.5)
+    chosen = engine.reschedule(now)
+    assert chosen is not None and chosen[0].priority == 10
+
+
+def test_a_hard_timed_program_keeps_its_instant(session_factory):
+    import datetime as dt
+
+    from .fakes import UT
+
+    site = _DuskSite(UT + dt.timedelta(minutes=20), UT - dt.timedelta(hours=1))
+    now = site.mjd()
+    session = session_factory()
+    _add_timed(session, "OPOP", 1, slew_at=now - 0.001, bound=True)
+    engine = RobObsEngine(session_factory, site, log=LOG)
+    row = (
+        session.query(model.Program, model.BlockPar, model.ObsBlock, model.Target)
+        .join(model.BlockPar, model.Program.blockpar_id == model.BlockPar.id)
+        .join(model.ObsBlock, model.Program.obsblock_id == model.ObsBlock.id)
+        .join(model.Target, model.Program.target_id == model.Target.id)
+        .one()
+    )
+    engine._wait_for_night(row, now)
+    assert row[0].slew_at == pytest.approx(now - 0.001)
