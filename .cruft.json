@@ -1,0 +1,30 @@
+{
+  "template": "https://github.com/astroufsc/chimera-template",
+  "commit": "00d87cec5177cec745c9c97edc9c4df0f0fd619e",
+  "checkout": null,
+  "context": {
+    "cookiecutter": {
+      "project_name": "Robobs",
+      "project_slug": "chimera-robobs",
+      "package_name": "chimera_robobs",
+      "__module_name": "robobs",
+      "project_short_description": "Robotic observation scheduler (robobs) for the chimera observatory control system",
+      "author_name": "William Schoenell",
+      "author_email": "wschoenell@gmail.com",
+      "github_username": "astroufsc",
+      "version": "2.0.0.dev0",
+      "license": "GPL-2.0-or-later",
+      "python_version": "3.13",
+      "include_instrument": "no",
+      "include_controller": "yes",
+      "__instrument_class_name": "RobobsInstrument",
+      "__controller_class_name": "RobobsController",
+      "__instrument_module_name": "robobsinstrument",
+      "__controller_module_name": "robobscontroller",
+      "year": "2014",
+      "_template": "https://github.com/astroufsc/chimera-template",
+      "_commit": "00d87cec5177cec745c9c97edc9c4df0f0fd619e"
+    }
+  },
+  "directory": null
+}
