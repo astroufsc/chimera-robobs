@@ -17,6 +17,7 @@ from sqlalchemy.orm import sessionmaker
 from chimera_robobs.controllers.robobs import (
     EMPTY_QUEUE_RETRY,
     PENDING_RETRY,
+    RAN,
     Machine,
     MachineState,
     RobObs,
@@ -251,7 +252,9 @@ def test_a_wake_hands_over_one_program_and_waits_for_the_scheduler(
         (first,) = rob._handed
         rob._watch_program_begin(first)
         csession = chimera_session()
-        csession.get(chimera_model.Program, first).finished = True
+        csession.get(
+            chimera_model.Program, first
+        ).status = chimera_model.ProgramStatus.DONE
         csession.commit()
         rob._watch_program_complete(first, SchedulerStatus.OK)
         rob._watch_state_changed(SchedState.OFF, SchedState.IDLE)
@@ -291,7 +294,7 @@ def test_a_lost_failure_does_not_hold_the_next_handover(rob, chimera_session):
     # it failed (its row stays unfinished), no completion event came, and
     # the scheduler went idle: the next program goes over
     rob._fake_scheduler.running_program = None
-    assert not csession.get(chimera_model.Program, first).finished
+    assert csession.get(chimera_model.Program, first).status not in RAN
     assert rob._pending_handover(csession) is None
     assert rob._handle_scheduler_idle() == 0.0
     assert len(rob._handed) == 2
@@ -636,7 +639,7 @@ def test_stop_keeps_completed_programs_finished(rob, chimera_session):
     rob._handle_scheduler_idle()
     csession = chimera_session()
     cprogram = csession.query(chimera_model.Program).one()
-    cprogram.finished = True
+    cprogram.status = chimera_model.ProgramStatus.DONE
     csession.commit()
 
     rob.stop()
@@ -773,7 +776,7 @@ def test_queue_clean_clears_every_stale_link(rob, chimera_session):
     rob._watch_program_begin(cprogram.id)
     rob._watch_program_complete(cprogram.id, "OK")
     # the chimera scheduler's own bookkeeping on success
-    cprogram.finished = True
+    cprogram.status = chimera_model.ProgramStatus.DONE
     csession.commit()
 
     session = rob._session()
