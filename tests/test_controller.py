@@ -204,6 +204,29 @@ def test_a_wake_between_the_state_read_and_the_wait_is_not_lost(rob):
     assert time.monotonic() - started < 1.0
 
 
+def test_a_wake_after_the_start_check_is_not_lost(rob, monkeypatch):
+    """The loop finds no START and no pending pass, and a wake() lands before
+    it sleeps: the loop must act on the wake, not sleep through it."""
+    take = rob.machine._take_reschedule_request
+    woken = []
+
+    def take_then_wake():
+        if not woken:
+            woken.append(True)
+            rob.wake()  # after the loop's START check, before its sleep
+            return False
+        return take()
+
+    monkeypatch.setattr(rob.machine, "_take_reschedule_request", take_then_wake)
+    rob.rob_state = RobState.ON
+    rob.machine.start()
+    try:
+        assert _wait_for(lambda: "start" in rob._fake_scheduler.calls, timeout=2.0)
+    finally:
+        rob.machine.state(MachineState.SHUTDOWN)
+        rob.machine.join(timeout=5.0)
+
+
 def test_a_wake_hands_over_one_program_and_waits_for_the_scheduler(
     rob, chimera_session
 ):

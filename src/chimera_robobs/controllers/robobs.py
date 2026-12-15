@@ -108,8 +108,10 @@ class Machine(threading.Thread):
         # set when this machine asked for START itself, after a planning pass
         after_pass = False
 
-        while self.state() != MachineState.SHUTDOWN:
-            if self.state() == MachineState.START:
+        # one state read per pass: the sleep below compares against it, so a
+        # wake that lands anywhere in the pass ends that sleep at once
+        while (state := self.state()) != MachineState.SHUTDOWN:
+            if state == MachineState.START:
                 if self.controller.rob_state != RobState.ON:
                     # never start the scheduler with robobs off: it would
                     # replay stale queued programs
@@ -143,7 +145,6 @@ class Machine(threading.Thread):
                 self.state(MachineState.START)
 
             else:
-                state = self.state()
                 log.debug("[%s] waiting for something to happen..", state.value)
                 self._sleep(unless_left=state)
 
