@@ -232,7 +232,7 @@ def test_a_wake_after_the_start_check_is_not_lost(rob, monkeypatch):
 def test_a_wake_hands_over_one_program_and_waits_for_the_scheduler(
     rob, chimera_session
 ):
-    """One program at a time, as legacy did."""
+    """One program at a time."""
     _populate_program(rob)
     _populate_program(rob)
     rob.rob_state = RobState.ON
@@ -315,8 +315,7 @@ def test_state_changed_ignored_when_off(rob):
 
 
 def test_empty_queue_wait_is_interruptible(rob, monkeypatch):
-    """The 5-minute empty-queue backoff must not block shutdown (the legacy
-    handler slept 300 s on the bus dispatch thread)."""
+    """The 5-minute empty-queue backoff must not block shutdown."""
     rob.rob_state = RobState.ON
     rob.machine.start()
     try:
@@ -498,8 +497,8 @@ def test_program_begin_writes_observing_log(rob, chimera_session):
 
 
 def test_start_cleans_stale_scheduler_queue(rob, chimera_session):
-    """Recovered mysql-branch behavior (e91e84f): switching robobs on wipes
-    programs left over in the chimera scheduler queue."""
+    """Switching robobs on wipes programs left over in the chimera scheduler
+    queue."""
     csession = chimera_session()
     stale = chimera_model.Program(name="STALE", pi="OLD", priority=1)
     stale.actions.append(chimera_model.Expose(frames=1, exptime=1))

@@ -4,10 +4,10 @@
 """Program-selection engine for robobs.
 
 Holds the pure scheduling logic (reschedule / get_program / check_conditions)
-extracted from the legacy ``RobObs`` controller so it can be used both by the
-chimera controller and by the offline ``chimera-robobs process-queue``
-simulation.  A *program* here is the 4-tuple
-``(Program, BlockPar, ObsBlock, Target)`` returned by the database query.
+apart from the ``RobObs`` controller, so both the chimera controller and the
+offline ``chimera-robobs process-queue`` simulation can use it.  A *program*
+here is the 4-tuple ``(Program, BlockPar, ObsBlock, Target)`` returned by the
+database query.
 """
 
 import datetime as dt
@@ -134,9 +134,8 @@ class RobObsEngine:
             if program is not None:
                 self.log.debug("Found program %s", program[0])
                 # prefer the length stored at ingest time (includes readout
-                # and focus overheads — recovered 2018 fix from the
-                # never-merged bugfix/block_length branch); fall back to the
-                # bare exposure sum for blocks without a stored length
+                # and focus overheads); fall back to the bare exposure sum
+                # for blocks without a stored length
                 length = program[2].length or block_duration(
                     program[2].actions,
                     readout=self.overheads["readout"],
@@ -146,9 +145,7 @@ class RobObsEngine:
 
                 if not sched.timed_constraint and program[0].slew_at > nowmjd:
                     self.log.debug("Checking if program can be observed earlier...")
-                    # Search for the earliest feasible start before slew_at
-                    # (the legacy loop never broke, so the *last* feasible
-                    # candidate won and the search was a near-no-op).
+                    # Search for the earliest feasible start before slew_at.
                     for candidate in np.linspace(nowmjd, program[0].slew_at, num=50):
                         if self.check_conditions(program, candidate, length):
                             self.log.debug(
@@ -510,9 +507,7 @@ class RobObsEngine:
                     "Block finish @ %s. Night end is @ %s!", observation_end, night_end
                 )
 
-                # airmass at the end of the observation (legacy left a FIXME
-                # fall-through here instead of rejecting; also evaluated the
-                # altitude at the start LST instead of the end-of-block LST)
+                # airmass at the end of the observation (end-of-block LST)
                 end_lst = self.site.lst_in_rads(datetime_from_mjd(end_mjd))
                 end_alt, _ = self.site.ra_dec_to_alt_az(
                     target.target_ra, target.target_dec, end_lst
@@ -538,7 +533,6 @@ class RobObsEngine:
             moon_alt, _ = self.site.ra_dec_to_alt_az(moon_ra, moon_dec, lst)
             moon_brightness = self.site.moon_phase(date_time) * 100.0
             # inclusive bounds: min/max are commonly set to exactly 0/100
-            # (recovered 2018 fix from the never-merged mysql branch)
             if blockpar.min_moon_bright <= moon_brightness <= blockpar.max_moon_bright:
                 self.log.debug("\tMoon brightness:%.2f", moon_brightness)
             elif moon_alt < 0.0:
@@ -588,9 +582,7 @@ class RobObsEngine:
                 else:
                     self.log.debug("Seeing %.3f", seeing)
 
-            # 5) check cloud cover / weather: not implemented (as in the
-            # legacy code, which had placeholder pass-throughs for these
-            # sensors).
+            # 5) check cloud cover / weather: not implemented.
 
             self.log.debug("Target OK!")
 

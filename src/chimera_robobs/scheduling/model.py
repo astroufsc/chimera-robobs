@@ -3,28 +3,22 @@
 
 """SQLAlchemy model for the robobs scheduling database.
 
-Ported from ``legacy_py2/controllers/scheduler/model.py`` with a reorganized
-schema.  The database layout changed (snake_case columns, foreign keys that
-point at real primary keys instead of non-unique columns, ``Expose.exptime``
-as Float); **no data migration from the legacy database is provided** — the
-robobs database is rebuilt from the project/target/block input files.
+The robobs database is built from the project/target/block input files.
+No migration from another database layout is provided.
 
-Schema changes relative to the legacy model:
+Schema notes:
 
-* all columns snake_case (``lastObservation`` -> ``last_observation``,
-  ``targetRa`` -> ``target_ra``, ``maxairmass`` -> ``max_airmass``,
-  ``schedalgorith`` -> ``sched_algorithm``, ...);
-* ``obsblock.block_par_id`` references ``blockpar.id`` (legacy pointed at the
-  non-unique ``blockpar.bid``), ``obsblock.target_id``/``program.target_id``
+* all columns are snake_case (``last_observation``, ``target_ra``,
+  ``max_airmass``, ``sched_algorithm``, ...);
+* foreign keys point at primary keys only: ``obsblock.block_par_id``
+  references ``blockpar.id``, ``obsblock.target_id``/``program.target_id``
   reference ``targets.id``, ``program.project_id`` references ``projects.id``;
-* legacy foreign keys to non-unique columns were dropped
-  (``program.name -> targets.name``, ``observinglog.name -> targets.name``,
-  ``observinglog.priority -> program.priority``, ``*.pid -> projects.pid`` —
-  ``pid`` columns are now plain strings holding the project code);
-* ``program.expose_at`` was dropped (never written by the tooling and there
-  is no chimera 0.2 equivalent; ``slew_at`` maps to chimera's ``start_at``);
-* ``Expose.exptime`` is a Float (legacy Integer truncated exposure times) and
-  ``Expose.binning``/``AutoFocus.binning`` are Strings to match chimera 0.2;
+* ``program.name``, ``observinglog.name`` and ``observinglog.priority`` are
+  plain values, and the ``pid`` columns are plain strings holding the
+  project code;
+* ``slew_at`` maps to chimera's ``start_at``;
+* ``Expose.exptime`` is a Float and ``Expose.binning``/``AutoFocus.binning``
+  are Strings to match chimera 0.2;
 * no import-time side effects: use :func:`open_database` to create/attach a
   database and obtain a session factory.
 """
@@ -89,7 +83,7 @@ def open_database(path: str | None = None, echo: bool = False) -> sessionmaker:
             connection.exec_driver_sql("ALTER TABLE program ADD COLUMN handed_at FLOAT")
     # expire_on_commit=False: program tuples are passed between sessions
     # (controller event handlers, scheduling algorithms) and must stay
-    # readable after commits, as the legacy code assumed.
+    # readable after commits.
     return sessionmaker(bind=engine, expire_on_commit=False)
 
 
@@ -322,7 +316,6 @@ class Project(Base):
     scheduling = Column(Text, default=None)
 
     def __str__(self):
-        # legacy __str__ referenced the non-existent self.flag
         return (
             f"#{self.id!s:>3} {self.pid} pi:{self.pi} "
             f"#abstract: {self.abstract} #url: {self.url}"
@@ -582,7 +575,7 @@ class Expose(Action):
     filter = Column(String, default=None)
     frames = Column(Integer, default=1)
 
-    exptime = Column(Float, default=5.0)  # legacy Integer truncated exposures
+    exptime = Column(Float, default=5.0)  # Float: exposures can be fractional
 
     binning = Column(String, default=None)
     window = Column(String, default=None)
@@ -620,11 +613,10 @@ class Expose(Action):
 
 
 #: Default per-action overheads (seconds) used when estimating how long an
-#: observing block takes.  These are the values the legacy tool hard-coded;
-#: they are GUESSES, and the read-out one in particular is wrong for any
-#: modern camera (the QHY600 on the LNA 40 cm measures 2.23 s against the
-#: 12 s here).  They stay as the defaults so existing databases keep
-#: reproducing their numbers - override them with the measured ones per
+#: observing block takes.  They are GUESSES, and the read-out one in particular
+#: is wrong for any modern camera (the QHY600 on the LNA 40 cm measures 2.23 s
+#: against the 12 s here).  They stay as the defaults so existing databases
+#: keep reproducing their numbers - override them with the measured ones per
 #: site: the CLI ingest takes --readout-overhead/--autofocus-overhead/
 #: --autoflat-overhead, and the RobObs controller takes the matching
 #: readout_overhead/autofocus_overhead/autoflat_frame_overhead options.

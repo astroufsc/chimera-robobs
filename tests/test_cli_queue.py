@@ -182,8 +182,8 @@ def test_every_subcommand_has_help():
 
 
 def test_plot_log_simulation(populated, fake_connect, tmp_path):
-    """plot-log resurrects the legacy altitude chart with the mysql-branch
-    improvements (aborted dashed, moon annotations, -f output)."""
+    """plot-log draws the altitude chart (aborted dashed, moon annotations,
+    -f output)."""
     db = populated
     assert _run(db, "make-queue", "--pid", "P01", *_window_args()) == 0
     assert _run(db, "process-queue", *_window_args()) == 0
@@ -291,10 +291,11 @@ def test_add_targets_keeps_same_named_targets_apart(db, tmp_path):
     assert sorted(round(t.target_ra, 3) for t in std) == [10.0, 22.0]
 
 
-def test_pair_observing_log_recovers_a_legacy_orphaned_target(tmp_path):
-    """Legacy databases carry log rows whose target was deleted by the old
-    clean-targets reload; resolve them by name rather than dropping the
-    whole pre-reload night. Delete this with the fallback itself."""
+def test_pair_observing_log_recovers_an_orphaned_target(tmp_path):
+    """Databases from before the append-only target table carry log rows
+    whose target a clean-targets reload deleted; resolve them by name rather
+    than dropping the whole pre-reload night. Delete this with the fallback
+    itself."""
     import datetime as dt
 
     from chimera_robobs.cli.robobs import _pair_observing_log

@@ -101,8 +101,8 @@ def test_check_conditions_airmass(session_factory):
     # with a program length the end-of-block airmass is also checked
     assert engine.check_conditions(rows, 61000.0, program_length=60.0)
 
-    # a max_airmass below 1 rejects even a target at the zenith (the legacy
-    # code had a FIXME fall-through in the end-of-block branch)
+    # a max_airmass below 1 rejects even a target at the zenith, in the
+    # end-of-block branch too
     rows[1].max_airmass = 0.5
     session.commit()
     assert not engine.check_conditions(rows, 61000.0)
@@ -170,10 +170,9 @@ def test_check_conditions_seeing(session_factory):
 
 
 def test_earlier_observation_uses_earliest_feasible_candidate(session_factory):
-    """Regression for the deep-refactor fix: when a Higher program's slew_at
-    is in the future but conditions are already fine now, the engine moves
-    slew_at to the *earliest* feasible time (the legacy loop kept the last
-    candidate, nullifying the feature)."""
+    """When a Higher program's slew_at is in the future but conditions are
+    already fine now, the engine moves slew_at to the *earliest* feasible
+    time."""
     session = session_factory()
     engine, site = _engine(session_factory)
     now = site.mjd()
@@ -210,8 +209,8 @@ def test_lower_priority_program_fills_wait_slot(session_factory):
 
 
 def test_moon_brightness_bounds_are_inclusive(session_factory):
-    """Recovered 2018 fix (mysql branch): with the common min/max of exactly
-    0/100, a new-moon (0%) or full-moon (100%) brightness must pass."""
+    """With the common min/max of exactly 0/100, a new-moon (0%) or
+    full-moon (100%) brightness must pass."""
     session = session_factory()
     _add_program(session, "P01", 1, slew_at=61000.0)
     site = FakeSite(latitude=0.0, lst_rads=10.0 * math.pi / 12.0)
@@ -236,8 +235,8 @@ def test_moon_brightness_bounds_are_inclusive(session_factory):
 
 
 def test_get_program_prefers_stored_block_length(session_factory):
-    """Recovered 2018 fix (bugfix/block_length): the length stored at ingest
-    (with readout/focus overheads) wins over the bare exposure sum."""
+    """The length stored at ingest (with readout/focus overheads) wins over
+    the bare exposure sum."""
     session = session_factory()
     _add_program(session, "P01", 1, slew_at=61000.0)
     block = session.query(model.ObsBlock).one()
@@ -251,8 +250,7 @@ def test_get_program_prefers_stored_block_length(session_factory):
 
 def test_check_conditions_rejects_daytime(session_factory):
     """Night-window guard: the sun being up (next dusk before next dawn)
-    rejects regardless of airmass/moon — closes the daylight-execution gap
-    the 2018 ab7ecd3 branch worked around by stopping robobs."""
+    rejects regardless of airmass/moon."""
     session = session_factory()
     _add_program(session, "P01", 1, slew_at=61000.0)
 

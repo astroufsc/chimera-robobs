@@ -52,7 +52,7 @@ def parse_algorithm_id(value) -> int:
     Accepts the canonical names (``higher``, ``extinction_monitor``,
     ``timed``, ``recurrent``, ``time_sequence``, ``skyflat``), the
     persisted short names
-    (``HIG``, ``STD``, ...) case-insensitively, and the legacy numeric ids.
+    (``HIG``, ``STD``, ...) case-insensitively, and the numeric database ids.
     """
     if isinstance(value, bool):
         raise ValueError(f"invalid scheduling algorithm: {value!r}")

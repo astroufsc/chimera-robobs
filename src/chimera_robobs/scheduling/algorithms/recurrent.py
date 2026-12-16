@@ -51,8 +51,7 @@ class Recurrent(Higher):
         ntargets = query.count()
         # Exclude targets that were observed less than the specified amount
         # of time ago.  Blocks marked observed with no last_observation date
-        # (left over by simulations) stay eligible — recovered 2018 fix from
-        # the never-merged mysql branch ("Recurrent algorithm review").
+        # (left over by simulations) stay eligible.
         query = query.filter(
             or_(
                 ObsBlock.observed == False,  # noqa: E712

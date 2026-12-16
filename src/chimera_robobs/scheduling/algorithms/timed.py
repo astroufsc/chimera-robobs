@@ -445,11 +445,8 @@ class Timed(Higher):
 
             # Walk the candidates in Higher order (slot time closest to
             # now) and take the first whose target is actually observable
-            # at the effective execution time.  The legacy code committed
-            # to the single closest candidate and gave the night's request
-            # up when it failed a condition (seen live: the focus standard
-            # closest in time sat 0.7 deg inside its own moon limit while
-            # 60 others were fine).
+            # at the effective execution time, so a closest candidate that
+            # fails a condition does not cost the night's request.
             candidates = sorted(
                 programs[:], key=lambda row: abs(now_mjd - row[0].slew_at)
             )

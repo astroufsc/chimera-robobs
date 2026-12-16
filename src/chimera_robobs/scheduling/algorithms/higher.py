@@ -66,10 +66,8 @@ class Higher(BaseScheduleAlgorithm):
             log.debug("pool_size is ignored (bus proxy calls are serialized)")
         max_sched_blocks = int(config.get("max_sched_blocks", -1))
         # only consider targets that have already crossed the meridian
-        # (positive hour angle) — avoids pier flips on GEM mounts.  From the
-        # never-merged 2018 mysql branch; the legacy ``lst > ra`` comparison
-        # is replaced by a proper hour-angle test so RA/LST wrap-around near
-        # 0 h is handled.
+        # (positive hour angle) — avoids pier flips on GEM mounts.  The test
+        # uses the hour angle, so it handles the RA/LST wrap-around near 0 h.
         past_meridian_only = bool(config.get("past_meridian_only", False))
         site = self.site
 
@@ -175,8 +173,8 @@ class Higher(BaseScheduleAlgorithm):
 
             def worker(index):
                 try:
-                    # legacy behavior: block length in seconds treated as an
-                    # arcsecond offset converted to radians
+                    # quirk: the block length in seconds is treated as an
+                    # arcsecond offset and converted to radians
                     time_offset = np.radians(moon_par["length"][index] / 3600.0)
                     ra_h = radec_array[index].ra.hour
                     dec_d = radec_array[index].dec.deg
@@ -246,8 +244,8 @@ class Higher(BaseScheduleAlgorithm):
             start_alt = target_par["start_altitude"][moon_mask][stg]
             end_alt = target_par["end_altitude"][moon_mask][stg]
 
-            # Check airmass.  Legacy quirk (preserved): max_airmass is looked
-            # up with the *unmasked* index.
+            # Check airmass.  Quirk: max_airmass is looked up with the
+            # *unmasked* index.
             slot_airmass = airmass(alt[stg])
             start_airmass = airmass(start_alt)
             end_airmass = airmass(end_alt)

@@ -10,8 +10,7 @@ and wakes the scheduler up again.
 
 The scheduler-idle reaction runs on the controller's machine thread, never
 on the bus dispatch pool: event watchers that issue further bus requests
-inline can exhaust the pool and deadlock the bus (and the legacy handler
-even slept for five minutes there when the queue was empty).
+inline can exhaust the pool and deadlock the bus.
 """
 
 import enum
@@ -135,8 +134,8 @@ class Machine(threading.Thread):
                 after_pass = False
 
             elif self._take_reschedule_request():
-                # OFF or BUSY with pending work (the legacy event handler
-                # reacted regardless of the machine state)
+                # OFF or BUSY with pending work: a reschedule request is
+                # handled in either state
                 delay = self.controller._handle_scheduler_idle()
                 if delay is None:
                     # robobs is off (or shutting down): stay put
@@ -377,9 +376,8 @@ class RobObs(ChimeraObject):
         return getattr(current, "id", None)
 
     def _clean_scheduler_queue(self):
-        """Delete every queued chimera scheduler program (recovered
-        mysql-branch behavior, e91e84f): a stale queue left by a previous
-        run would otherwise be re-executed.
+        """Delete every queued chimera scheduler program: a stale queue
+        left by a previous run would otherwise be re-executed.
 
         The program the scheduler is EXECUTING is left alone. Deleting it
         pulls the row out from under the scheduler-program thread, which
@@ -925,7 +923,7 @@ class RobObs(ChimeraObject):
         session = self._session()
         csession = chimera_model.Session()
 
-        # one program at a time, as legacy: the next is chosen when the
+        # one program at a time: the next is chosen when the
         # scheduler goes idle, for the sky and time it will run at
         pending = self._pending_handover(csession)
         if pending is not None:

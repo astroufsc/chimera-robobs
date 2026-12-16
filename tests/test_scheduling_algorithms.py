@@ -120,7 +120,7 @@ def test_recurrent_add_and_observed_round_trip(session_factory, algorithms):
     session = session_factory()
     recurrent = session.query(model.RecurrentDB).one()
     assert recurrent.pid == "P01"
-    assert recurrent.block_id == block.id  # the legacy code stored a tuple here
+    assert recurrent.block_id == block.id
     assert isinstance(recurrent.block_id, int)
     assert recurrent.target_id == target.id
     assert recurrent.visits == 0

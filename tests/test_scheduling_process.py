@@ -220,7 +220,7 @@ def test_recurrent_process_filters_by_recurrence(session_factory, site):
         session, ra_hours=11.0, blockid=3, sched_algorithm=3, observed_days_ago=30
     )  # old enough
     # observed but with no last_observation date (simulation leftover):
-    # must stay eligible (recovered 2018 fix, mysql branch)
+    # must stay eligible
     simulated = _add_block(session, ra_hours=11.5, blockid=4, sched_algorithm=3)
     simulated.observed = True
     session.commit()
@@ -242,7 +242,7 @@ def test_recurrent_process_filters_by_recurrence(session_factory, site):
 
 def test_recurrent_process_with_every_block_too_recent(session_factory, site):
     """Recurrent filtering out every block leaves an empty plan, not an
-    IndexError in Higher.process (legacy crashed the same way)."""
+    IndexError in Higher.process."""
     session = session_factory()
     _add_block(
         session, ra_hours=10.0, blockid=1, sched_algorithm=3, observed_days_ago=2
@@ -347,7 +347,7 @@ def test_extinction_monitor_next_skips_covered_levels(session_factory, site):
     factory = session_factory
     session = factory()
     # slightly past the meridian: exactly at the zenith the target sits
-    # above the algorithm's max-altitude cut (the legacy 0.999*ra quirk)
+    # above the algorithm's max-altitude cut (the 0.999*ra quirk)
     block = _add_block(session, ra_hours=9.8, blockid=1, sched_algorithm=1)
     target = session.query(model.Target).one()
     blockpar = session.query(model.BlockPar).one()
@@ -386,8 +386,8 @@ def test_extinction_monitor_next_skips_covered_levels(session_factory, site):
 
 
 def test_past_meridian_only_selects_setting_targets(session_factory, site):
-    """Recovered mysql-branch feature: with past_meridian_only the west
-    (setting) target is chosen even though the east one is higher."""
+    """With past_meridian_only the west (setting) target is chosen even
+    though the east one is higher."""
     factory = session_factory
     session = factory()
     # at night start LST is 10 h: RA 9 h is 1 h past the meridian (setting),
@@ -420,13 +420,11 @@ def test_past_meridian_only_selects_setting_targets(session_factory, site):
 
 
 def test_past_meridian_only_handles_ra_wrap(session_factory):
-    """The legacy ``lst > ra`` comparison misclassified targets near RA 0;
-    the hour-angle test must not."""
+    """The past-meridian test handles the RA/LST wrap-around near 0 h."""
     factory = session_factory
     session = factory()
     # LST 23.9 h: RA 23.5 h crossed the meridian 0.4 h ago (eligible);
-    # RA 0.1 h is 0.2 h EAST of the meridian (legacy lst>ra wrongly
-    # classified it as past meridian)
+    # RA 0.1 h is 0.2 h EAST of the meridian, although lst > ra
     _add_block(session, ra_hours=23.5, blockid=1)
     _add_block(session, ra_hours=0.1, blockid=2)
 
@@ -446,9 +444,9 @@ def test_past_meridian_only_handles_ra_wrap(session_factory):
 
 
 def test_timed_next_falls_back_when_candidate_fails_conditions(session_factory):
-    """Recovered-from-live improvement: if the closest candidate is not
-    observable at execute_at (e.g. inside its moon limit), Timed tries the
-    next one instead of giving the request up for the night."""
+    """If the closest candidate is not observable at execute_at (e.g. inside
+    its moon limit), Timed tries the next one instead of giving the request
+    up for the night."""
     from chimera_robobs.scheduling.engine import RobObsEngine
 
     factory = session_factory
@@ -473,8 +471,8 @@ def test_timed_next_falls_back_when_candidate_fails_conditions(session_factory):
             target_id=target.id,
             name=target.name,
             priority=1,
-            # the near-moon target's slot is closest to "now": the legacy
-            # behavior would commit to it and fail
+            # the near-moon target's slot is closest to "now", but it fails
+            # the moon distance
             slew_at=now + i * 0.01,
             pid="P01",
             obsblock_id=block.id,
@@ -696,8 +694,7 @@ def test_timed_expire_overdue_collapses_backlog(session_factory):
 
 
 def test_timed_without_expire_overdue_keeps_all_occurrences(session_factory):
-    """Option off (min_gap 0): the legacy behavior — every occurrence runs,
-    even back to back."""
+    """Option off (min_gap 0): every occurrence runs, even back to back."""
     site = FakeSite(latitude=0.0, lst_rads=10.0 * math.pi / 12.0)
     factory = session_factory
     row = _timed_setup(factory, site, [2.0, 4.0], expire_overdue=False)
@@ -1477,7 +1474,7 @@ def test_timed_backlog_collapses_without_a_successful_anchor(session_factory):
 
 def test_timed_without_expire_overdue_keeps_the_backlog(session_factory):
     """The collapse is opt-in: without expire_overdue every occurrence still
-    runs, back-to-back catch-up included (legacy behaviour)."""
+    runs, back-to-back catch-up included."""
     site = FakeSite(latitude=0.0, lst_rads=10.0 * math.pi / 12.0)
     factory = session_factory
     row = _timed_setup(factory, site, [-4.0, -2.0, 0.0], expire_overdue=False)

@@ -17,7 +17,7 @@ PROJECT_YAML = """\
 project:
   pid: P01
   pi: "A. Investigator"
-  abstract: "Legacy-format project file"
+  abstract: "Example project file"
   url: "http://example.org/p01"
   priority: {priority}
 
@@ -281,7 +281,6 @@ def test_clean_commands_backup_the_robobs_database(tmp_path, db):
     session = _session(db)
     assert session.query(model.Target).count() == 0
     # the backup must be a copy of the robobs database itself
-    # (the legacy tool copied an unrelated database)
     assert glob.glob(db + ".*.bak")
 
     assert _run(db, "delete-project", "--pid", "P01") == 0
@@ -433,7 +432,6 @@ def test_select_blocks_lst_window(tmp_path, db):
     assert sorted(r[2].target_ra for r in rows) == [1.0, 23.0]
 
     # a target at exactly RA 0 must be selectable in a wrap-around window
-    # (lost 2018 fix from the wschoenell-patch-1 branch: > 0 excluded it)
     target = model.Target(name="t-ra0", target_ra=0.0, target_dec=0.0)
     session.add(target)
     session.commit()
