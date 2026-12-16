@@ -47,6 +47,15 @@ stopped after every finished program so the mount never tracks into a
 limit, and switching robobs on wipes stale programs left in the chimera
 scheduler queue by a previous run.
 
+`RobObs.abort(reason)` stops the program that the scheduler runs now, for
+example on a tracking error. The scheduler's stop aborts the exposure in
+progress. The reason goes to `robobs.log`, to the program's end entry in the
+observing log and to `state()` (`last_abort=...`). The aborted program
+counts as aborted, not as an error, and comes back on offer at the next
+queue clean. When robobs handed the program over and robobs is on, it then
+hands over its next program. If the scheduler runs no program, the call
+returns false.
+
 ## Command line
 
 Offline (operate directly on the robobs database, default
