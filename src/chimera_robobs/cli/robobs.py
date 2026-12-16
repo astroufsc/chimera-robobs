@@ -138,14 +138,12 @@ PID_CONFIG_KEYS = {
     "night_boundary",
 }
 
-#: CSV column names -> Target columns.  The production pointing CSVs
-#: spell the epoch column ``EPOC`` (no H); both spellings are accepted.
+#: CSV column names -> Target columns.
 TARGET_CSV_COLUMNS = {
     "name": "name",
     "type": "type",
     "mag": "target_mag",
     "epoch": "target_epoch",
-    "epoc": "target_epoch",
     "magfilter": "mag_filter",
     "link": "link",
 }
@@ -962,26 +960,15 @@ def cmd_delete_observing_block(args) -> int:
 # ----------------------------------------------------------------------
 
 
-def _parse_when(value: str) -> dt.datetime:
-    """Parse ISO-8601 or the 'yyyy/mm/dd-hh:mm:ss' format."""
-    try:
-        return dt.datetime.fromisoformat(value)
-    except ValueError:
-        day, hour = value.split("-")
-        yy, mm, dd = (int(v) for v in day.split("/"))
-        hh, mi, ss = (int(v) for v in hour.split(":"))
-        return dt.datetime(yy, mm, dd, hh, mi, ss)
-
-
 def cmd_observing_log(args) -> int:
     """Show entries of the observing log."""
     session = _session_factory(args)()
 
     query = session.query(ObservingLog)
     if args.start:
-        query = query.filter(ObservingLog.time > _parse_when(args.start))
+        query = query.filter(ObservingLog.time > args.start)
     if args.end:
-        query = query.filter(ObservingLog.time <= _parse_when(args.end))
+        query = query.filter(ObservingLog.time <= args.end)
     query = query.order_by(ObservingLog.time)
 
     for entry in query:
@@ -1381,12 +1368,12 @@ def make_times(args, site: SiteAdapter, boundary: str = "night") -> SimpleNamesp
     if getattr(args, "jd_start", None):
         obs_start = datetime_from_jd(args.jd_start)
     elif getattr(args, "date_start", None):
-        obs_start = _parse_when(args.date_start)
+        obs_start = args.date_start
 
     if getattr(args, "jd_end", None):
         obs_end = datetime_from_jd(args.jd_end)
     elif getattr(args, "date_end", None):
-        obs_end = _parse_when(args.date_end)
+        obs_end = args.date_end
 
     lst_start = site.lst_in_rads(obs_start) * 12.0 / math.pi  # hours
     lst_end = site.lst_in_rads(obs_end) * 12.0 / math.pi  # hours
@@ -1974,11 +1961,15 @@ def _add_time_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--date-start",
-        help="Date (yyyy/mm/dd-hh:mm:ss or ISO) of the start of the observations.",
+        type=dt.datetime.fromisoformat,
+        help="Date and time (ISO 8601, e.g. 2026-12-15T21:00:00) of the start "
+        "of the observations.",
     )
     parser.add_argument(
         "--date-end",
-        help="Date (yyyy/mm/dd-hh:mm:ss or ISO) of the end of the observations.",
+        type=dt.datetime.fromisoformat,
+        help="Date and time (ISO 8601, e.g. 2026-12-16T09:00:00) of the end "
+        "of the observations.",
     )
     parser.add_argument(
         "--lst-start",
@@ -2113,8 +2104,18 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_process_queue)
 
     p = sub.add_parser("observing-log", help="show the observing log")
-    p.add_argument("--start", default=None, help="only entries after this time")
-    p.add_argument("--end", default=None, help="only entries up to this time")
+    p.add_argument(
+        "--start",
+        type=dt.datetime.fromisoformat,
+        default=None,
+        help="only entries after this time (ISO 8601)",
+    )
+    p.add_argument(
+        "--end",
+        type=dt.datetime.fromisoformat,
+        default=None,
+        help="only entries up to this time (ISO 8601)",
+    )
     p.set_defaults(func=cmd_observing_log)
 
     p = sub.add_parser(

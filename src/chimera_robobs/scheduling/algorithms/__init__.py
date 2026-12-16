@@ -50,30 +50,17 @@ def parse_algorithm_id(value) -> int:
     """Parse a ``scheduling_algorithm`` YAML value into the database id.
 
     Accepts the canonical names (``higher``, ``extinction_monitor``,
-    ``timed``, ``recurrent``, ``time_sequence``, ``skyflat``), the
-    persisted short names
-    (``HIG``, ``STD``, ...) case-insensitively, and the numeric database ids.
+    ``timed``, ``recurrent``, ``time_sequence``, ``skyflat``) and the
+    persisted short names (``HIG``, ``STD``, ...), case-insensitively.
     """
-    if isinstance(value, bool):
-        raise ValueError(f"invalid scheduling algorithm: {value!r}")
-    if isinstance(value, int | float):
-        aid = int(value)
-    else:
-        text = str(value).strip().lower().replace("-", "_").replace(" ", "_")
-        if text.lstrip("-").isdigit():
-            aid = int(text)
-        else:
-            try:
-                return _ALGORITHM_ALIASES[text]
-            except KeyError:
-                raise ValueError(
-                    f"unknown scheduling algorithm {value!r} "
-                    f"(use one of: {', '.join(sorted(_ALGORITHM_ALIASES))})"
-                ) from None
-    if aid not in ALGORITHM_YAML_NAMES:
+    aid = None
+    if isinstance(value, str):
+        text = value.strip().lower().replace("-", "_").replace(" ", "_")
+        aid = _ALGORITHM_ALIASES.get(text)
+    if aid is None:
         raise ValueError(
-            f"unknown scheduling algorithm id {aid} "
-            f"(known ids: {sorted(ALGORITHM_YAML_NAMES)})"
+            f"unknown scheduling algorithm {value!r} "
+            f"(use one of: {', '.join(sorted(_ALGORITHM_ALIASES))})"
         )
     return aid
 

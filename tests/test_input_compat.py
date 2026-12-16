@@ -10,6 +10,7 @@ fail loudly, pointing at the script).
 """
 
 import os
+import pathlib
 import subprocess
 import sys
 
@@ -119,10 +120,11 @@ def test_migrated_kelt_project_block_without_id_and_pid(db, tmp_path):
     assert blockpar.sched_algorithm == 0
 
 
-def test_epoc_header_and_space_padded_csv(db):
-    # CSV headers are unchanged by the dialect switch: EPOC (production
-    # spelling) and space-padded values keep working
+def test_space_padded_csv_and_unknown_epoc_header(db, capsys):
+    # space-padded values work; EPOC is not a known column, so it is
+    # reported and the epoch keeps its default
     assert _run(db, "add-targets", "-f", _data("etacar_pointings.csv")) == 0
+    assert "Ignoring unknown columns: epoc" in capsys.readouterr().out
 
     session = _session(db)
     target = session.query(model.Target).one()
@@ -221,7 +223,7 @@ def test_migrate_rewrites_template_placeholders(tmp_path):
 # ----------------------------------------------------------------------
 
 
-def test_parse_algorithm_id_accepts_names_and_ids():
+def test_parse_algorithm_id_accepts_names_only():
     from chimera_robobs.scheduling.algorithms import parse_algorithm_id
 
     assert parse_algorithm_id("higher") == 0
@@ -233,14 +235,22 @@ def test_parse_algorithm_id_accepts_names_and_ids():
     assert parse_algorithm_id("time_sequence") == 4
     assert parse_algorithm_id("time-sequence") == 4
     assert parse_algorithm_id("TIMESEQUENCE") == 4
-    assert parse_algorithm_id(3) == 3
-    assert parse_algorithm_id("3") == 3
-    with pytest.raises(ValueError):
-        parse_algorithm_id("no_such_algorithm")
-    with pytest.raises(ValueError):
-        parse_algorithm_id(99)
-    with pytest.raises(ValueError):
-        parse_algorithm_id(True)
+    for value in ("no_such_algorithm", 3, "3", 3.0, None, True):
+        with pytest.raises(ValueError, match="unknown scheduling algorithm"):
+            parse_algorithm_id(value)
+
+
+def test_numeric_scheduling_algorithm_rejected(db, tmp_path, capsys):
+    project = tmp_path / "numeric_proj.yaml"
+    project.write_text(
+        pathlib.Path(_data("canonical_proj.yaml"))
+        .read_text()
+        .replace("scheduling_algorithm: recurrent", "scheduling_algorithm: 3")
+    )
+    assert "scheduling_algorithm: 3" in project.read_text()
+
+    assert _run(db, "add-project", "-f", str(project)) == 1
+    assert "unknown scheduling algorithm 3" in capsys.readouterr().err
 
 
 def test_canonical_project_dialect(db):
