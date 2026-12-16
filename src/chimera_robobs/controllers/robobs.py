@@ -501,12 +501,12 @@ class RobObs(ChimeraObject):
     def _pending_handover(self, csession):
         """Id of a handed-over program the scheduler has yet to finish, or None.
 
-        A program is pending while its row is unfinished and it has not
-        begun, or it began and the scheduler still executes it. The
-        scheduler marks a row finished only on success, so a failed program
-        keeps an unfinished row: once it no longer runs, a lost completion
-        event for it must not hold every later hand-over. If the scheduler
-        cannot say what it executes, a begun program counts as pending.
+        A program is pending while its row is neither done nor expired and
+        it has not begun, or it began and the scheduler still executes it.
+        A failed or aborted row is neither, so once it no longer runs, a
+        lost completion event for it must not hold every later hand-over.
+        If the scheduler cannot say what it executes, a begun program counts
+        as pending.
         """
         running_id = unknown = object()
         for program_id in list(self._handed):
@@ -534,12 +534,13 @@ class RobObs(ChimeraObject):
         """Delete a handed-over program's row from the scheduler queue, and
         the robobs program's link to it.
 
-        The scheduler's reschedule() loads every unfinished row, so a failed
-        or aborted row left there runs again, untracked, with the next
-        hand-over. The link goes too, because sqlite gives the freed id to
-        the next program handed over, and the queue clean would match the
-        old link to that program. An aborted program still comes back on
-        offer at the next queue clean, through its ``handed_at``.
+        The scheduler's reschedule() puts failed and aborted rows back in
+        the queue, so a failed or aborted row left there runs again,
+        untracked, with the next hand-over. The link goes too, because
+        sqlite gives the freed id to the next program handed over, and the
+        queue clean would match the old link to that program. An aborted
+        program still comes back on offer at the next queue clean, through
+        its ``handed_at``.
         """
         if program is not None:
             csession.delete(program)

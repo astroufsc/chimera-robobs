@@ -266,9 +266,9 @@ def test_a_wake_hands_over_one_program_and_waits_for_the_scheduler(
 
 
 def test_a_lost_failure_does_not_hold_the_next_handover(rob, chimera_session):
-    """The scheduler marks a row finished only on success, so a failed
-    program keeps an unfinished row. If its completion event is lost, robobs
-    stops waiting on it once the scheduler no longer runs it."""
+    """The row of a failed program is neither done nor expired. If its
+    completion event is lost, robobs stops waiting on it once the scheduler
+    no longer runs it."""
     _populate_program(rob)
     _populate_program(rob)
     rob.rob_state = RobState.ON
@@ -291,7 +291,7 @@ def test_a_lost_failure_does_not_hold_the_next_handover(rob, chimera_session):
     assert rob._pending_handover(csession) == first
     del rob._fake_scheduler.current_program
 
-    # it failed (its row stays unfinished), no completion event came, and
+    # it failed (its row is not done), no completion event came, and
     # the scheduler went idle: the next program goes over
     rob._fake_scheduler.running_program = None
     assert csession.get(chimera_model.Program, first).status not in RAN
@@ -375,8 +375,8 @@ def test_single_program_error_does_not_stop_robobs(rob, chimera_session):
 
 
 def test_a_failed_program_leaves_the_queue(rob, chimera_session):
-    """The scheduler's reschedule() loads every unfinished row, so a failed
-    row left in the queue runs again with the next hand-over, next to it."""
+    """The scheduler's reschedule() puts a failed row back in the queue, so
+    a failed row left there runs again with the next hand-over, next to it."""
     _populate_program(rob)
     _populate_program(rob)
     rob.rob_state = RobState.ON
