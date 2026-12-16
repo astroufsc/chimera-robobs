@@ -57,6 +57,8 @@ SECONDS_PER_DAY = 86400.0
 
 #: chimera program statuses of a program that will not run again
 RAN = (chimera_model.ProgramStatus.DONE, chimera_model.ProgramStatus.EXPIRED)
+#: chimera program statuses of the program the scheduler runs or waits to run
+ACTIVE = (chimera_model.ProgramStatus.QUEUED, chimera_model.ProgramStatus.RUNNING)
 
 
 class RobState(enum.Enum):
@@ -239,6 +241,10 @@ class RobObs(ChimeraObject):
         self._flat_frames = {}
         # consecutive program-error count; a run of them stops robobs
         self._consecutive_errors = 0
+        # chimera program id -> the reason abort() stopped it for
+        self._aborts = {}
+        # the reason of the last abort(), shown by state()
+        self._last_abort = None
 
     # ------------------------------------------------------------------
     # lifecycle
@@ -553,6 +559,7 @@ class RobObs(ChimeraObject):
         """Drop the in-memory record of a handed-over chimera program."""
         self._handed.pop(program_id, None)
         self._begun.discard(program_id)
+        self._aborts.pop(program_id, None)
 
     def stop(self) -> bool:
         self.log.debug("Switching robstate off...")
@@ -563,6 +570,51 @@ class RobObs(ChimeraObject):
             self._clean_scheduler_queue()
         return True
 
+    def abort(self, reason: str) -> bool:
+        """Stop the program that the scheduler runs now, for ``reason``.
+
+        The scheduler's stop aborts the action in progress, an exposure
+        included. The program then ends like any aborted program (see
+        ``_watch_program_complete``), with ``reason`` in its observing-log
+        entry, and robobs goes on with its next program.
+
+        Returns False when the scheduler runs no program. A second call for
+        the same program does not stop the scheduler again: that stop could
+        land after the next program started and stop it too.
+        """
+        program_id = self._ask_running_program_id()
+        if not self._is_active(program_id):
+            self.log.info("Abort (%s): the scheduler runs no program.", reason)
+            return False
+        if program_id in self._aborts:
+            self.log.info(
+                "Abort (%s): program #%s is already being aborted (%s).",
+                reason,
+                program_id,
+                self._aborts[program_id],
+            )
+            return True
+        self.log.warning("Aborting program #%s: %s", program_id, reason)
+        self._aborts[program_id] = reason
+        self._last_abort = reason
+        self.get_scheduler().stop()
+        return True
+
+    def _is_active(self, program_id) -> bool:
+        """True when the scheduler's row for ``program_id`` has not ended.
+
+        The scheduler keeps naming its last program after a stop, so the id
+        alone does not tell whether that program still runs.
+        """
+        if program_id is None:
+            return False
+        csession = chimera_model.Session()
+        try:
+            row = csession.get(chimera_model.Program, program_id)
+            return row is not None and row.status in ACTIVE
+        finally:
+            csession.commit()
+
     def wake(self) -> bool:
         self.log.debug("Waking machine up...")
         self.machine.state(MachineState.START)
@@ -571,7 +623,10 @@ class RobObs(ChimeraObject):
     def state(self) -> str:
         """Return a short human-readable status (proxy/JSON friendly)."""
         machine_state = self.machine.state().value if self.machine else None
-        return f"robstate={self.rob_state.value} machine={machine_state}"
+        text = f"robstate={self.rob_state.value} machine={machine_state}"
+        if self._last_abort is not None:
+            text += f" last_abort={self._last_abort}"
+        return text
 
     # ------------------------------------------------------------------
     # proxies
@@ -686,6 +741,11 @@ class RobObs(ChimeraObject):
             rsession.commit()
 
     def _watch_program_complete(self, program_id, status, message=None):
+        # the reason abort() gave for this program, if it stopped it
+        reason = self._aborts.pop(program_id, None)
+        handed = program_id in self._handed
+        if reason is not None and status == SchedulerStatus.ABORTED:
+            message = reason
         csession = chimera_model.Session()
         rsession = self._session()
         try:
@@ -817,6 +877,10 @@ class RobObs(ChimeraObject):
         finally:
             csession.commit()
             rsession.commit()
+            if reason is not None and handed and self.rob_state == RobState.ON:
+                # the scheduler's stop ends in OFF without the IDLE -> OFF
+                # change that asks for the next program, so ask for it here
+                self.machine.state(MachineState.START)
 
     def _handle_completion_without_begin(
         self, rsession, program_id, program, info, status, message

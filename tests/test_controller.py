@@ -1112,3 +1112,76 @@ def test_waits_on_a_fast_site_clock_are_shortened(rob, monkeypatch):
     finally:
         rob.machine.state(MachineState.SHUTDOWN)
         rob.machine.join(timeout=5.0)
+
+
+def _hand_over_and_begin(rob, chimera_session):
+    """Hand one program over and let it begin: the row RUNNING and the
+    scheduler naming it as its current program."""
+    _populate_program(rob)
+    assert rob._handle_scheduler_idle() == 0.0
+    csession = chimera_session()
+    cprogram = csession.query(chimera_model.Program).one()
+    cprogram.status = chimera_model.ProgramStatus.RUNNING
+    csession.commit()
+    rob._watch_program_begin(cprogram.id)
+    rob._fake_scheduler.running_program = {"id": cprogram.id}
+    return cprogram.id
+
+
+def test_abort_stops_the_program_and_goes_on_with_the_next(rob, chimera_session):
+    rob.rob_state = RobState.ON
+    cid = _hand_over_and_begin(rob, chimera_session)
+
+    assert rob.abort("tracking stopped: ERROR") is True
+    assert rob._fake_scheduler.calls.count("stop") == 1
+    assert rob.state().endswith("last_abort=tracking stopped: ERROR")
+
+    # a second call while the stop runs does not stop the scheduler again
+    assert rob.abort("tracking stopped: ERROR") is True
+    assert rob._fake_scheduler.calls.count("stop") == 1
+
+    # the scheduler aborts the program
+    csession = chimera_session()
+    csession.get(
+        chimera_model.Program, cid
+    ).status = chimera_model.ProgramStatus.ABORTED
+    csession.commit()
+    rob._watch_program_complete(cid, SchedulerStatus.ABORTED, "Aborted by user.")
+
+    entries = [entry.action for entry in rob._session().query(model.ObservingLog)]
+    assert "ROBOBS: Program End with status ABORTED(tracking stopped: ERROR)" in (
+        entries
+    )
+    # an abort, not an error, and robobs asks for its next program
+    assert rob._consecutive_errors == 0
+    assert not rob._handed
+    assert rob.machine.state() == MachineState.START
+
+    # the scheduler still names the aborted program, which has ended
+    assert rob.abort("tracking stopped: ERROR") is False
+    assert rob._fake_scheduler.calls.count("stop") == 1
+
+
+def test_abort_with_no_program_running_does_nothing(rob, chimera_session):
+    rob.rob_state = RobState.ON
+    assert rob.abort("tracking stopped: ERROR") is False
+    assert "stop" not in rob._fake_scheduler.calls
+    assert rob.state() == "robstate=ON machine=OFF"
+
+
+def test_abort_of_a_program_robobs_did_not_hand_over(rob, chimera_session):
+    """The program stops, but robobs does not start the scheduler again: its
+    next start would run the aborted row once more."""
+    rob.rob_state = RobState.ON
+    csession = chimera_session()
+    manual = chimera_model.Program(name="MANUAL", pi="OP", priority=1)
+    manual.status = chimera_model.ProgramStatus.RUNNING
+    csession.add(manual)
+    csession.commit()
+    rob._fake_scheduler.running_program = {"id": manual.id}
+
+    assert rob.abort("tracking stopped: ERROR") is True
+    assert rob._fake_scheduler.calls.count("stop") == 1
+
+    rob._watch_program_complete(manual.id, SchedulerStatus.ABORTED, "Aborted by user.")
+    assert rob.machine.state() == MachineState.OFF
