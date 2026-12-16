@@ -41,6 +41,10 @@ class SiteAdapter:
         return date
 
     # -- time ----------------------------------------------------------
+    def speedup(self) -> float:
+        """Site seconds per wall second (``time_speedup``); 1 on a real night."""
+        return float(self._site["time_speedup"])
+
     def ut(self) -> dt.datetime:
         return ensure_datetime(self._site.ut())
 

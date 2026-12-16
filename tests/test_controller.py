@@ -10,11 +10,13 @@ import time
 import pytest
 from chimera.controllers.scheduler import model as chimera_model
 from chimera.controllers.scheduler.states import State as SchedState
+from chimera.controllers.scheduler.status import SchedulerStatus
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from chimera_robobs.controllers.robobs import (
     EMPTY_QUEUE_RETRY,
+    PENDING_RETRY,
     Machine,
     MachineState,
     RobObs,
@@ -194,6 +196,107 @@ def test_state_changed_event_runs_reschedule_on_machine_thread(rob):
         rob.machine.join(timeout=5.0)
 
 
+def test_a_wake_between_the_state_read_and_the_wait_is_not_lost(rob):
+    """The loop reads OFF, a wake() sets START and notifies, then the loop
+    waits: it must not sleep through the lost notify."""
+    rob.machine.state(MachineState.START)  # the wake, after the loop read OFF
+    started = time.monotonic()
+    rob.machine._sleep(unless_left=MachineState.OFF)
+    assert time.monotonic() - started < 1.0
+
+
+def test_a_wake_after_the_start_check_is_not_lost(rob, monkeypatch):
+    """The loop finds no START and no pending pass, and a wake() lands before
+    it sleeps: the loop must act on the wake, not sleep through it."""
+    take = rob.machine._take_reschedule_request
+    woken = []
+
+    def take_then_wake():
+        if not woken:
+            woken.append(True)
+            rob.wake()  # after the loop's START check, before its sleep
+            return False
+        return take()
+
+    monkeypatch.setattr(rob.machine, "_take_reschedule_request", take_then_wake)
+    rob.rob_state = RobState.ON
+    rob.machine.start()
+    try:
+        assert _wait_for(lambda: "start" in rob._fake_scheduler.calls, timeout=2.0)
+    finally:
+        rob.machine.state(MachineState.SHUTDOWN)
+        rob.machine.join(timeout=5.0)
+
+
+def test_a_wake_hands_over_one_program_and_waits_for_the_scheduler(
+    rob, chimera_session
+):
+    """One program at a time, as legacy did."""
+    _populate_program(rob)
+    _populate_program(rob)
+    rob.rob_state = RobState.ON
+    rob.machine.start()
+    try:
+        rob.wake()
+        assert _wait_for(lambda: len(rob._handed) == 1)
+        time.sleep(0.3)
+        assert len(rob._handed) == 1, "handed over again without an idle event"
+        # an idle event while the first program is still queued: nothing more
+        rob._watch_state_changed(SchedState.OFF, SchedState.IDLE)
+        time.sleep(0.3)
+        assert len(rob._handed) == 1, "a second program queued behind the first"
+        assert chimera_session().query(chimera_model.Program).count() == 1
+
+        # the scheduler ran it and went idle: the next one goes over
+        (first,) = rob._handed
+        rob._watch_program_begin(first)
+        csession = chimera_session()
+        csession.get(chimera_model.Program, first).finished = True
+        csession.commit()
+        rob._watch_program_complete(first, SchedulerStatus.OK)
+        rob._watch_state_changed(SchedState.OFF, SchedState.IDLE)
+        assert _wait_for(lambda: len(rob._handed) == 1 and first not in rob._handed)
+        assert chimera_session().query(chimera_model.Program).count() == 2
+    finally:
+        rob.machine.state(MachineState.SHUTDOWN)
+        rob.machine.join(timeout=5.0)
+
+
+def test_a_lost_failure_does_not_hold_the_next_handover(rob, chimera_session):
+    """The scheduler marks a row finished only on success, so a failed
+    program keeps an unfinished row. If its completion event is lost, robobs
+    stops waiting on it once the scheduler no longer runs it."""
+    _populate_program(rob)
+    _populate_program(rob)
+    rob.rob_state = RobState.ON
+    assert rob._handle_scheduler_idle() == 0.0
+    (first,) = rob._handed
+    csession = chimera_session()
+
+    # queued and not started yet: wait
+    assert rob._pending_handover(csession) == first
+    # started and running: wait
+    rob._watch_program_begin(first)
+    rob._fake_scheduler.running_program = {"id": first}
+    assert rob._pending_handover(csession) == first
+
+    # the scheduler cannot say what it runs: wait, as a begun program may run
+    def unreachable():
+        raise RuntimeError("bus down")
+
+    rob._fake_scheduler.current_program = unreachable
+    assert rob._pending_handover(csession) == first
+    del rob._fake_scheduler.current_program
+
+    # it failed (its row stays unfinished), no completion event came, and
+    # the scheduler went idle: the next program goes over
+    rob._fake_scheduler.running_program = None
+    assert not csession.get(chimera_model.Program, first).finished
+    assert rob._pending_handover(csession) is None
+    assert rob._handle_scheduler_idle() == 0.0
+    assert len(rob._handed) == 2
+
+
 def test_state_changed_ignored_when_off(rob):
     _populate_program(rob)
     rob.rob_state = RobState.OFF
@@ -266,6 +369,82 @@ def test_single_program_error_does_not_stop_robobs(rob, chimera_session):
     assert rob.rob_state == RobState.ON  # still driving
     assert rob._consecutive_errors == 1
     assert not rob._handed  # the failed program's link is dropped, not retried
+
+
+def test_a_failed_program_leaves_the_queue(rob, chimera_session):
+    """The scheduler's reschedule() loads every unfinished row, so a failed
+    row left in the queue runs again with the next hand-over, next to it."""
+    _populate_program(rob)
+    _populate_program(rob)
+    rob.rob_state = RobState.ON
+    assert rob._handle_scheduler_idle() == 0.0
+    (first,) = rob._handed
+    failed_id = rob._handed[first][0].id
+    rob._watch_program_begin(first)
+    rob._watch_program_complete(first, "ERROR", "boom")
+
+    assert rob._handle_scheduler_idle() == 0.0
+    assert chimera_session().query(chimera_model.Program).count() == 1
+
+    # the attempt is spent: a queue clean does not offer it again
+    rob.stop()
+    assert rob._session().get(model.Program, failed_id).finished is True
+
+
+def test_a_pending_handover_is_checked_again(rob, chimera_session):
+    """While a hand-over is pending, the pass asks for a retry. A program
+    that fails before its program_begin callback runs leaves no idle event
+    for robobs, and only the retry hands over the next one."""
+    _populate_program(rob)
+    _populate_program(rob)
+    rob.rob_state = RobState.ON
+    assert rob._handle_scheduler_idle() == 0.0
+    (first,) = rob._handed
+    failed_id = rob._handed[first][0].id
+
+    # the pass for the scheduler's idle event runs before the callbacks
+    assert rob._handle_scheduler_idle() == PENDING_RETRY
+    rob._watch_program_complete(first, "ERROR", "boom")
+    # the retry
+    assert rob._handle_scheduler_idle() == 0.0
+    # sqlite may give the freed id to the new row: compare robobs programs
+    handed = [info[0].id for info in rob._handed.values()]
+    assert len(handed) == 1 and handed[0] != failed_id
+
+
+@pytest.mark.parametrize("event", ["wake", "shutdown", "idle"])
+def test_a_timed_sleep_ends_on_an_event_during_the_pass(rob, monkeypatch, event):
+    """A wake(), a shutdown or a scheduler idle event that lands while the
+    pass runs ends the retry sleep at once: it does not wait the full
+    EMPTY_QUEUE_RETRY."""
+    passes = []
+
+    def handle():
+        passes.append(event)
+        if len(passes) == 1:
+            if event == "wake":
+                rob.wake()
+            elif event == "shutdown":
+                rob.machine.state(MachineState.SHUTDOWN)
+            else:
+                rob.machine.request_reschedule()
+        return EMPTY_QUEUE_RETRY
+
+    monkeypatch.setattr(rob, "_handle_scheduler_idle", handle)
+    rob.rob_state = RobState.ON
+    rob.machine.start()
+    try:
+        rob._watch_state_changed(SchedState.OFF, SchedState.IDLE)
+        if event == "wake":
+            assert _wait_for(lambda: "start" in rob._fake_scheduler.calls, 2.0)
+        elif event == "shutdown":
+            rob.machine.join(timeout=2.0)
+            assert not rob.machine.is_alive()
+        else:
+            assert _wait_for(lambda: len(passes) >= 2, 2.0)
+    finally:
+        rob.machine.state(MachineState.SHUTDOWN)
+        rob.machine.join(timeout=5.0)
 
 
 def test_consecutive_errors_eventually_stop_robobs(rob, chimera_session):
@@ -558,6 +737,8 @@ def test_program_complete_attributes_by_chimera_id(rob, chimera_session):
     session.commit()
 
     rob.rob_state = RobState.ON
+    # two programs on the queue at once, e.g. one kept across a stop and start
+    rob._pending_handover = lambda csession: None
     assert rob._handle_scheduler_idle() == 0.0
     assert rob._handle_scheduler_idle() == 0.0
     assert len(rob._handed) == 2
@@ -655,6 +836,8 @@ def test_an_aborted_program_is_recovered_instead_of_being_lost(rob, chimera_sess
 
     assert rob._consecutive_errors == 0
     assert not rob._handed
+    # its row leaves the queue, so a scheduler start() does not run it again
+    assert chimera_session().query(chimera_model.Program).count() == 0
     # the handover is still open, so the next queue clean re-offers it
     rob.stop()
     session = rob._session()
@@ -888,3 +1071,42 @@ def test_an_unscheduled_program_is_never_stale(rob, chimera_session):
 
     rob._handle_scheduler_idle()
     assert rob._handed, "an unpinned program was mistaken for a stale one"
+
+
+class _ConfigSite(dict):
+    """A site proxy as far as its config goes: ``site["time_speedup"]``."""
+
+
+def test_site_adapter_reads_the_speedup():
+    from chimera_robobs.scheduling.siteadapter import SiteAdapter
+
+    assert SiteAdapter(_ConfigSite(time_speedup=10.0)).speedup() == 10.0
+    assert SiteAdapter(_ConfigSite(time_speedup=1.0)).speedup() == 1.0
+
+
+def test_waits_on_a_fast_site_clock_are_shortened(rob, monkeypatch):
+    """At 10x, the 300 s empty-queue back-off sleeps 30 wall seconds."""
+    assert rob._wall_seconds(EMPTY_QUEUE_RETRY) == EMPTY_QUEUE_RETRY  # a real night
+    rob._site.speedup = lambda: 10.0
+    assert rob._wall_seconds(EMPTY_QUEUE_RETRY) == EMPTY_QUEUE_RETRY / 10
+
+    slept = []
+    original = rob.machine._sleep
+
+    def record(timeout=None, **kwargs):
+        if timeout is not None:
+            slept.append(timeout)
+        original(timeout=0.01 if timeout is not None else None, **kwargs)
+
+    monkeypatch.setattr(rob.machine, "_sleep", record)
+    rob.rob_state = RobState.ON
+    rob.machine.start()
+    try:
+        rob._watch_state_changed(SchedState.OFF, SchedState.IDLE)
+        assert _wait_for(lambda: rob._no_program_on_queue)
+        rob._watch_state_changed(SchedState.OFF, SchedState.IDLE)
+        assert _wait_for(lambda: bool(slept))
+        assert slept[0] == EMPTY_QUEUE_RETRY / 10
+    finally:
+        rob.machine.state(MachineState.SHUTDOWN)
+        rob.machine.join(timeout=5.0)
