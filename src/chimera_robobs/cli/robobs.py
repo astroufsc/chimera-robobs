@@ -1390,6 +1390,7 @@ def make_times(args, site: SiteAdapter, boundary: str = "night") -> SimpleNamesp
 
     lst_start = site.lst_in_rads(obs_start) * 12.0 / math.pi  # hours
     lst_end = site.lst_in_rads(obs_end) * 12.0 / math.pi  # hours
+    night_lst_start = lst_start
 
     if getattr(args, "lst_start", None) is not None:
         lst_start = args.lst_start
@@ -1401,6 +1402,7 @@ def make_times(args, site: SiteAdapter, boundary: str = "night") -> SimpleNamesp
         obs_end=obs_end,
         lst_start=lst_start,
         lst_end=lst_end,
+        night_lst_start=night_lst_start,
         jd_start=jd_from_datetime(obs_start),
         jd_end=jd_from_datetime(obs_end),
     )
@@ -1529,9 +1531,16 @@ def cmd_make_queue(args) -> int:
     try:
         site = SiteAdapter(site_proxy)
         times = make_times(args, site, pgrconfig.get("night_boundary", "night"))
-        lst_start = pool_lst_start(times.lst_start - 2.0, pgrconfig)
-        lst_end = times.lst_end + 2.0
-        if lst_start != times.lst_start - 2.0:
+        # the cut is the night's LST range widened by 2 h at each end;
+        # --lst-start/--lst-end replace an end as given, unwidened
+        cut_start = times.lst_start
+        if getattr(args, "lst_start", None) is None:
+            cut_start -= 2.0
+        lst_end = times.lst_end
+        if getattr(args, "lst_end", None) is None:
+            lst_end += 2.0
+        lst_start = pool_lst_start(cut_start, pgrconfig)
+        if lst_start != cut_start:
             _out(
                 f"-past_meridian_only: widening the pool to LST "
                 f"{lst_start:4.1f} h (already-culminated targets admitted)"
@@ -1549,9 +1558,10 @@ def cmd_make_queue(args) -> int:
         omm = int(np.floor(((obs_end - obs_start) * 24.0 - ohh) * 60.0))
         _out(f"-Observing time: {ohh:02d}:{omm:02d} h")
 
-        # Update the targets' hour angle for the selection ordering.
+        # Update the targets' hour angle for the selection ordering (at the
+        # night start, whatever the cut)
         for target in session.query(Target):
-            target.lst = times.lst_start
+            target.lst = times.night_lst_start
         session.commit()
 
         tlist = select_blocks(session, args.pid, lst_start, lst_end)
