@@ -138,7 +138,7 @@ PID_CONFIG_KEYS = {
     "night_boundary",
 }
 
-#: legacy CSV column names -> Target columns.  The production pointing CSVs
+#: CSV column names -> Target columns.  The production pointing CSVs
 #: spell the epoch column ``EPOC`` (no H); both spellings are accepted.
 TARGET_CSV_COLUMNS = {
     "name": "name",
@@ -168,11 +168,7 @@ def _session_factory(args):
 
 
 def backup_database(args) -> None:
-    """Save a timestamped copy of the robobs database.
-
-    The legacy tool copied the checklist database by mistake in several
-    commands; this always backs up the actual robobs database in use.
-    """
+    """Save a timestamped copy of the robobs database in use."""
     path = _database_path(args)
     if os.path.exists(path):
         backup = "{}.{}.bak".format(path, time.strftime("%Y%m%d%H%M%S"))
@@ -682,14 +678,13 @@ def _make_action(actconfig, target, block, with_offsets) -> object:
 
 
 #: read-out and focus-sweep overheads (seconds) used for the stored block
-#: length. Defaults inherited from the legacy tool - they are properties of
-#: the CAMERA (and of its binning and compression), not of the scheduler, so
-#: no single number is right for every deployment: opd-40's QHY600 at 1x1
-#: with fits_rice measured ~2.8 s per frame against these 12, and a focus
-#: block ~270 s against these 600, i.e. block lengths ~4x too long. Override
-#: per ingest with --readout-overhead / --autofocus-overhead; the stored
-#: `obsblock.length` feeds the night-end fit check, the derived slot length
-#: and the process-queue simulation alike.
+#: length. These defaults are properties of the CAMERA (and of its binning and
+#: compression), not of the scheduler, so no single number is right for every
+#: deployment: opd-40's QHY600 at 1x1 with fits_rice measured ~2.8 s per frame
+#: against these 12, and a focus block ~270 s against these 600, i.e. block
+#: lengths ~4x too long. Override per ingest with --readout-overhead /
+#: --autofocus-overhead; the stored `obsblock.length` feeds the night-end fit
+#: check, the derived slot length and the process-queue simulation alike.
 INGEST_READOUT_OVERHEAD = 12.0
 INGEST_AUTOFOCUS_OVERHEAD = 600.0
 #: per-frame budget of an autoflat action: the sky-flat controller decides
@@ -968,7 +963,7 @@ def cmd_delete_observing_block(args) -> int:
 
 
 def _parse_when(value: str) -> dt.datetime:
-    """Parse ISO-8601 or the legacy 'yyyy/mm/dd-hh:mm:ss' format."""
+    """Parse ISO-8601 or the 'yyyy/mm/dd-hh:mm:ss' format."""
     try:
         return dt.datetime.fromisoformat(value)
     except ValueError:
@@ -1117,10 +1112,9 @@ def _pair_observing_log(session, entries, start_marker, end_marker) -> list[dict
 def cmd_plot_log(args) -> int:
     """Plot the observing-log altitude chart of a night.
 
-    Resurrects the legacy ``makeObservingLog`` plot with the improvements
-    from the never-merged mysql branch: aborted programs drawn dashed,
-    hourly moon-distance annotations along each track, configurable output
-    file and a Simulation/Observed title.
+    Aborted programs are drawn dashed, each track carries hourly
+    moon-distance annotations, the output file is configurable and the
+    title says Simulation or Observed.
     """
     # imported lazily: matplotlib is slow to load and only this command
     # needs it
@@ -1332,7 +1326,7 @@ def cmd_clean_queue(args) -> int:
 
 
 def make_times(args, site: SiteAdapter, boundary: str = "night") -> SimpleNamespace:
-    """Determine the start/end times of the night (legacy ``mktimes``).
+    """Determine the start/end times of the night.
 
     The default window is the night after *today's* evening twilight — which,
     past UTC midnight, silently jumps to the NEXT night and orphans the one
@@ -1460,8 +1454,7 @@ def select_blocks(session, pid: str, lst_start: float, lst_end: float):
             or_(
                 all_sky,
                 and_(Target.target_ra > lst_start, Target.target_ra < 24.0),
-                # >= so targets at exactly RA 0 are selectable (2018 fix from
-                # the never-merged wschoenell-patch-1 branch)
+                # >= so targets at exactly RA 0 are selectable
                 and_(Target.target_ra >= 0.0, Target.target_ra < lst_end),
             )
         )
@@ -1777,8 +1770,7 @@ def _process_queue(args, factory) -> int:
             program = session.merge(program_list[0])
             _out(f"slew@: {program.slew_at}")
 
-            # prefer the block length stored at ingest (recovered 2018 fix
-            # from the never-merged bugfix/block_length branch)
+            # prefer the block length stored at ingest
             obs_block = session.merge(program_list[2])
             aplen = obs_block.length or calc_obs_time(session, program, 20.0)
 

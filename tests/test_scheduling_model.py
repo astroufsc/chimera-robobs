@@ -93,12 +93,12 @@ def test_relationships_round_trip(session_factory):
     assert ob.block_par_id == bp.id
     assert prog.project_id is not None
     assert len(ob.actions) == 3
-    # exptime must survive as a float (legacy schema truncated it to int)
+    # exptime must survive as a float
     assert ob.actions[1].exptime == 1.5
     # polymorphic round trip
     assert ob.actions[0].action_type == "Point"
     assert ob.actions[2].action_type == "AutoFocus"
-    # __str__ of everything is exercised (legacy Project.__str__ crashed)
+    # __str__ of everything is exercised
     for obj in (prog, bp, ob, tg, project) + tuple(ob.actions):
         assert str(obj)
 
@@ -220,13 +220,12 @@ def test_created_at_default_is_call_time(session_factory):
     second = model.Program(name="b")
     session.add(second)
     session.commit()
-    # legacy default=datetime.today() was evaluated once at import time
+    # the default is evaluated per row, not once at import time
     assert second.created_at > first.created_at
 
 
 def test_blockpar_str_with_fractional_cloud_cover():
-    # the production project files carry cloudcover: 0.8 (a fraction); the
-    # legacy :2d format crashed on it (seen live on the zwo-nuc deployment)
+    # the production project files carry cloudcover: 0.8 (a fraction)
     blockpar = model.BlockPar(bid=1, pid="P01", max_airmass=2.5, max_seeing=2.0)
     blockpar.cloud_cover = 0.8
     blockpar.sched_algorithm = 3
