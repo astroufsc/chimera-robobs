@@ -117,9 +117,6 @@ them once with the standalone script:
 python scripts/migrate_legacy_config.py legacy.yaml [...] [-o outdir]
 ```
 
-The `EPOC` CSV header is also accepted (targets CSVs are numerous and
-harmless).
-
 ## Development
 
 ```

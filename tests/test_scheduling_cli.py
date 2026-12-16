@@ -358,7 +358,7 @@ def test_observing_log_show(tmp_path, db, capsys):
             db,
             "observing-log",
             "--start",
-            "2026/07/06-01:30:00",
+            "2026-07-06T01:30:00",
             "--end",
             "2026-07-06T02:30:00",
         )
@@ -369,9 +369,18 @@ def test_observing_log_show(tmp_path, db, capsys):
     assert "one" not in out and "three" not in out
 
 
-def test_parse_when_formats():
-    assert cli._parse_when("2026/07/06-18:30:00") == dt.datetime(2026, 7, 6, 18, 30, 0)
-    assert cli._parse_when("2026-07-06T18:30:00") == dt.datetime(2026, 7, 6, 18, 30, 0)
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("observing-log", "--start", "2026/07/06-18:30:00"),
+        ("make-queue", "--pid", "P01", "--date-start", "2026/07/06-18:30:00"),
+    ],
+)
+def test_dates_must_be_iso(db, capsys, argv):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["--database", db, *argv])
+    assert exit_info.value.code == 2
+    assert "invalid fromisoformat value" in capsys.readouterr().err
 
 
 def test_make_times_with_overrides():
@@ -391,7 +400,7 @@ def test_make_times_with_overrides():
     assert times.jd_end - times.jd_start == pytest.approx(0.5)
 
     args.jd_start = 2461000.5
-    args.date_end = "2026/07/07-10:00:00"
+    args.date_end = dt.datetime(2026, 7, 7, 10, 0, 0)
     args.lst_end = 20.0
     times = cli.make_times(args, site)
     assert times.jd_start == pytest.approx(2461000.5)
