@@ -380,6 +380,7 @@ class Program(Base):
         :attr:`~chimera_robobs.scheduling.algorithms.base.Algorithm.pin_start_time`.
         """
         from chimera.controllers.scheduler.model import Program as CProgram
+        from chimera.controllers.scheduler.model import ProgramStatus
 
         cp = CProgram()
         cp.tid = self.target_id
@@ -392,8 +393,8 @@ class Program(Base):
         # waiting for its slew time while the twilight drained (2026-07-22).
         cp.priority = -self.priority
         cp.created_at = self.created_at
-        cp.finished = self.finished
-        # legacy slewAt/exposeAt were merged into chimera 0.2's start_at.
+        cp.status = ProgramStatus.QUEUED
+        # slew_at maps to chimera's start_at.
         # 0.0 is chimera's "no constraint" sentinel, not a time: the machine
         # tests `if program.start_at:` before waiting, and the column
         # defaults to 0.0 anyway - set it explicitly rather than leaving it

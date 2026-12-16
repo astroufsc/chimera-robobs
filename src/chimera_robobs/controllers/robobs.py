@@ -56,6 +56,9 @@ STALE_PROGRAM_AGE = 12 * 3600.0
 
 SECONDS_PER_DAY = 86400.0
 
+#: chimera program statuses of a program that will not run again
+RAN = (chimera_model.ProgramStatus.DONE, chimera_model.ProgramStatus.EXPIRED)
+
 
 class RobState(enum.Enum):
     OFF = "OFF"
@@ -406,14 +409,14 @@ class RobObs(ChimeraObject):
             ran_ids = set()
             removed = 0
             for program in programs:
-                if program.id == running_id and not program.finished:
+                if program.id == running_id and program.status not in RAN:
                     kept_id = program.id
                     self.log.info(
                         "Keeping program #%s: the scheduler is executing it.",
                         program.id,
                     )
                     continue
-                if program.finished:
+                if program.status in RAN:
                     ran_ids.add(program.id)
                 else:
                     pending_ids.add(program.id)
@@ -456,8 +459,8 @@ class RobObs(ChimeraObject):
                 if kept_id is not None and rprogram.chimera_id == kept_id:
                     continue  # still executing: its own completion decides
                 if rprogram.chimera_id in ran_ids:
-                    # it RAN (the scheduler marks its row finished on
-                    # success): re-offering it would observe it twice
+                    # it RAN (the scheduler marked its row done or
+                    # expired): re-offering it would observe it twice
                     rprogram.handed_at = None
                     continue
                 self.log.info("Recovering handed-but-unrun program %s.", rprogram)
@@ -498,17 +501,17 @@ class RobObs(ChimeraObject):
     def _pending_handover(self, csession):
         """Id of a handed-over program the scheduler has yet to finish, or None.
 
-        A program is pending while its row is unfinished and it has not
-        begun, or it began and the scheduler still executes it. The
-        scheduler marks a row finished only on success, so a failed program
-        keeps an unfinished row: once it no longer runs, a lost completion
-        event for it must not hold every later hand-over. If the scheduler
-        cannot say what it executes, a begun program counts as pending.
+        A program is pending while its row is neither done nor expired and
+        it has not begun, or it began and the scheduler still executes it.
+        A failed or aborted row is neither, so once it no longer runs, a
+        lost completion event for it must not hold every later hand-over.
+        If the scheduler cannot say what it executes, a begun program counts
+        as pending.
         """
         running_id = unknown = object()
         for program_id in list(self._handed):
             row = csession.get(chimera_model.Program, program_id)
-            if row is None or row.finished:
+            if row is None or row.status in RAN:
                 continue
             if program_id not in self._begun:
                 return program_id
@@ -531,12 +534,13 @@ class RobObs(ChimeraObject):
         """Delete a handed-over program's row from the scheduler queue, and
         the robobs program's link to it.
 
-        The scheduler's reschedule() loads every unfinished row, so a failed
-        or aborted row left there runs again, untracked, with the next
-        hand-over. The link goes too, because sqlite gives the freed id to
-        the next program handed over, and the queue clean would match the
-        old link to that program. An aborted program still comes back on
-        offer at the next queue clean, through its ``handed_at``.
+        The scheduler's reschedule() puts failed and aborted rows back in
+        the queue, so a failed or aborted row left there runs again,
+        untracked, with the next hand-over. The link goes too, because
+        sqlite gives the freed id to the next program handed over, and the
+        queue clean would match the old link to that program. An aborted
+        program still comes back on offer at the next queue clean, through
+        its ``handed_at``.
         """
         if program is not None:
             csession.delete(program)
@@ -827,7 +831,7 @@ class RobObs(ChimeraObject):
         anything else means the scheduler dropped it without executing it,
         so the handover is released and the program goes back on offer.
         """
-        if program is not None and not program.finished:
+        if program is not None and program.status not in RAN:
             self.log.warning(
                 "Ignoring a completion for program #%s (%s): it never "
                 "started and is still queued - the event belongs to a "
