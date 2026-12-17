@@ -95,6 +95,11 @@ class Machine(threading.Thread):
                 return self.__state
             if state == self.__state:
                 return None
+            if self.__state == MachineState.SHUTDOWN:
+                # SHUTDOWN is final: a pass that ends after it must not
+                # bring the loop back
+                log.debug("Shutting down, not changing state to %s.", state)
+                return None
             log.debug("Changing state, from %s to %s.", self.__state, state)
             self.__state = state
             self.__wake_up_call.notify_all()
@@ -293,10 +298,14 @@ class RobObs(ChimeraObject):
             return True  # retry on the next tick
 
     def __stop__(self):
-        self._disconnect_scheduler_events()
+        # SHUTDOWN first, so that an error while unsubscribing cannot leave
+        # the machine thread running
         self.log.debug("Shutting down machine...")
         self.machine.state(MachineState.SHUTDOWN)
-        self.machine.join(timeout=5.0)
+        try:
+            self._disconnect_scheduler_events()
+        finally:
+            self.machine.join(timeout=5.0)
 
     def _setup_logger(self):
         handler = logging.handlers.RotatingFileHandler(
