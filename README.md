@@ -70,6 +70,11 @@ Controller control (needs a running chimera server):
 chimera-robobs [--host H --port P --robobs /RobObs/0] start | stop | wake | monitor
 ```
 
+Other programs read the controller over the bus: `RobObs.is_running()` is
+true while robobs is switched on and its machine thread is alive. `stop()`
+makes it false. Robobs also calls `stop()` on itself after
+`max_consecutive_errors` failed programs.
+
 ## Input files
 
 The canonical YAML dialect is snake_case with readable algorithm names

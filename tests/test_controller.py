@@ -106,6 +106,46 @@ def test_state_string(rob):
     assert rob.state().startswith("robstate=ON")
 
 
+def test_is_running_follows_start_and_stop(rob, chimera_session):
+    rob.machine.start()
+    try:
+        assert rob.is_running() is False
+        rob.start()
+        assert rob.is_running() is True
+        rob.stop()
+        assert rob.is_running() is False
+    finally:
+        rob.machine.state(MachineState.SHUTDOWN)
+        rob.machine.join(timeout=5.0)
+
+
+def test_is_running_is_false_after_robobs_stops_itself(rob, chimera_session):
+    rob["max_consecutive_errors"] = 1
+    rob.machine.start()
+    try:
+        rob.start()
+        _populate_program(rob)
+        rob._handle_scheduler_idle()
+        cid = chimera_session().query(chimera_model.Program).one().id
+        rob._watch_program_begin(cid)
+        rob._watch_program_complete(cid, SchedulerStatus.ERROR, "x")
+        assert rob.is_running() is False
+    finally:
+        rob.machine.state(MachineState.SHUTDOWN)
+        rob.machine.join(timeout=5.0)
+
+
+def test_is_running_is_false_when_the_machine_thread_ended(rob, chimera_session):
+    rob.start()
+    # switched on, but no machine thread hands over programs
+    assert rob.is_running() is False
+    rob.machine.start()
+    assert rob.is_running() is True
+    rob.machine.state(MachineState.SHUTDOWN)
+    rob.machine.join(timeout=5.0)
+    assert rob.is_running() is False
+
+
 def test_machine_start_walk(rob):
     rob.machine.start()
     try:

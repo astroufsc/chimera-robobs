@@ -568,6 +568,20 @@ class RobObs(ChimeraObject):
         self.machine.state(MachineState.START)
         return True
 
+    def is_running(self) -> bool:
+        """True while robobs is switched on and its machine thread is alive.
+
+        ``start()`` switches robobs on. ``stop()`` switches it off, and
+        robobs calls it on itself after ``max_consecutive_errors`` failed
+        programs. A machine thread that has ended hands over no program, so
+        robobs is then not running even when it is switched on.
+        """
+        return (
+            self.rob_state is RobState.ON
+            and self.machine is not None
+            and self.machine.is_alive()
+        )
+
     def state(self) -> str:
         """Return a short human-readable status (proxy/JSON friendly)."""
         machine_state = self.machine.state().value if self.machine else None
