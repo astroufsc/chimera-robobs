@@ -5,6 +5,7 @@
 scheduler-idle handling — all without a bus (fake proxies, temp databases)."""
 
 import math
+import threading
 import time
 
 import pytest
@@ -224,6 +225,50 @@ def test_a_wake_after_the_start_check_is_not_lost(rob, monkeypatch):
     rob.machine.start()
     try:
         assert _wait_for(lambda: "start" in rob._fake_scheduler.calls, timeout=2.0)
+    finally:
+        rob.machine.state(MachineState.SHUTDOWN)
+        rob.machine.join(timeout=5.0)
+
+
+def test_a_shutdown_during_a_pass_ends_the_thread(rob):
+    """SHUTDOWN lands while the loop starts the scheduler: the BUSY that the
+    loop sets next must not replace it."""
+    in_start = threading.Event()
+    release = threading.Event()
+    start = rob._fake_scheduler.start
+
+    def slow_start():
+        in_start.set()
+        release.wait(timeout=5.0)
+        return start()
+
+    rob._fake_scheduler.start = slow_start
+    rob.rob_state = RobState.ON
+    rob.machine.start()
+    try:
+        rob.wake()
+        assert in_start.wait(timeout=2.0)
+        rob.machine.state(MachineState.SHUTDOWN)
+        release.set()
+        rob.machine.join(timeout=2.0)
+        assert not rob.machine.is_alive()
+    finally:
+        release.set()
+        rob.machine.state(MachineState.SHUTDOWN)
+        rob.machine.join(timeout=5.0)
+
+
+def test_stop_ends_the_machine_when_unsubscribing_fails(rob):
+    def fail():
+        raise RuntimeError("scheduler gone")
+
+    rob._disconnect_scheduler_events = fail
+    rob.machine.start()
+    try:
+        with pytest.raises(RuntimeError):
+            rob.__stop__()
+        rob.machine.join(timeout=2.0)
+        assert not rob.machine.is_alive()
     finally:
         rob.machine.state(MachineState.SHUTDOWN)
         rob.machine.join(timeout=5.0)

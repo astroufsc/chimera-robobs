@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUFF_OUTPUT_FORMAT: github
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: chimera-robobs
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@v5
+        with:
+          path: chimera-robobs
+
+      # pyproject.toml installs chimera from ../chimera.
+      - name: checkout chimera
+        uses: actions/checkout@v5
+        with:
+          repository: astroufsc/chimera
+          ref: master
+          path: chimera
+
+      - name: setup uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: chimera-robobs/uv.lock
+
+      # No --locked: uv.lock records the dependencies of chimera master,
+      # and those change without a change in this repository.
+      - name: install
+        run: uv sync --dev
+
+      - name: lint
+        run: uv run pre-commit run --all-files --show-diff-on-failure
+
+      - name: test
+        run: uv run pytest
+
+      - name: build
+        run: uv build
